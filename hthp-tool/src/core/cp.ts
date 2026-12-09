@@ -1,0 +1,74 @@
+// CoolProp (official WebAssembly build, vendor/coolprop) as the property engine. The page carries the wasm binary;
+// the calculation worker instantiates it once (initCP) and every fluid object then makes its own AbstractState.
+// Tests in Node pass the module factory imported from the vendor file.
+
+export interface CPState {
+  update(pair: unknown, a: number, b: number): void;
+  set_mole_fractions(x: number[]): void;
+  set_mass_fractions(x: number[]): void;
+  get_mole_fractions(): any;
+  T(): number; p(): number; hmass(): number; smass(): number; rhomass(): number; cpmass(): number; Q(): number; viscosity(): number;
+  T_critical(): number; p_critical(): number; Tmax(): number; Tmin(): number; molar_mass(): number;
+  build_phase_envelope(s: string): void; get_phase_envelope_data(): any;
+}
+export interface CPModule {
+  factory(backend: string, fluids: string): CPState;
+  input_pairs: Record<string, unknown>;
+  getExceptionMessage?(e: unknown): string[];
+  apply_simple_mixing_rule?(cas1: string, cas2: string, rule: string): void;
+  get_fluid_param_string?(fluid: string, param: string): string;
+}
+let CP: CPModule | null = null;
+/** a fresh instance of the module, for a restart after CoolProp has broken its memory */
+let reloader: (() => Promise<CPModule>) | null = null;
+/** generation of the module: the caches of fluid states drop their entries when it changes */
+export let cpGen = 0;
+let probeRef = NaN;
+/** input pairs as the embind enum values the module expects */
+export const PAIR: Record<'PT' | 'PQ' | 'QT' | 'HP' | 'PS', unknown> = { PT: null, PQ: null, QT: null, HP: null, PS: null };
+
+/** wire an instantiated CoolProp module */
+export function setCP(m: CPModule, reload?: () => Promise<CPModule>): void {
+  CP = m; cpGen++; probeRef = NaN;
+  if (reload) reloader = reload;
+  const I = m.input_pairs as any;
+  PAIR.PT = I.PT_INPUTS; PAIR.PQ = I.PQ_INPUTS; PAIR.QT = I.QT_INPUTS; PAIR.HP = I.HmassP_INPUTS; PAIR.PS = I.PSmass_INPUTS;
+}
+export const cpReady = () => CP !== null;
+export function cp(): CPModule {
+  if (!CP) throw new Error('CoolProp is not loaded');
+  return CP;
+}
+/** text of a CoolProp exception */
+export function cpErr(e: unknown): string {
+  try { if (CP?.getExceptionMessage) return CP.getExceptionMessage(e).join(' '); } catch { /* not a C++ exception */ }
+  return String((e as Error)?.message ?? e);
+}
+
+/** instantiate the module from the global factory of the page script and the wasm bytes */
+export async function initCP(wasm: ArrayBuffer): Promise<void> {
+  const factory = (globalThis as any).CoolPropModule as (arg: object) => Promise<CPModule>;
+  const bytes = new Uint8Array(wasm.slice(0));
+  const make = () => factory({ wasmBinary: bytes, print: () => {}, printErr: () => {} });
+  setCP(await make(), make);
+}
+/** CoolProp still sound? Some mixtures near their critical point make the module write outside its memory (seen
+ *  as "memory access out of bounds", an abort, or wrong numbers afterwards); a propane state at 1 bar, 300 K must
+ *  give the same enthalpy as at the start */
+export function cpHealthy(): boolean {
+  if (!CP) return false;
+  try {
+    const A = CP.factory('HEOS', 'Propane');
+    A.update(PAIR.PT, 1e5, 300);
+    const h = A.hmass();
+    try { (A as unknown as { delete?: () => void }).delete?.(); } catch { /* ignore */ }
+    if (!Number.isFinite(h)) return false;
+    if (Number.isNaN(probeRef)) { probeRef = h; return true; }
+    return Math.abs(h - probeRef) < 1e-6 * Math.abs(probeRef) + 1e-3;
+  } catch { return false; }
+}
+/** a new instance of the module after a failure; false if there is no way to make one */
+export async function reloadCP(): Promise<boolean> {
+  if (!reloader) return false;
+  try { setCP(await reloader()); return true; } catch { return false; }
+}

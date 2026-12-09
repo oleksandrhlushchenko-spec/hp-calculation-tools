@@ -1,0 +1,44 @@
+{
+  "name": "co2-calculation-tool",
+  "version": "0.22.1",
+  "private": true,
+  "description": "CO2 calculation tool: transcritical CO2 refrigeration systems (single / two-stage, parallel compressor)",
+  "scripts": {
+    "tables": "python3 tools/gen_tables.py",
+    "test": "tsc --noEmit && esbuild tests/check.ts --bundle --platform=node --outfile=out/check.cjs --log-level=warning && node out/check.cjs && esbuild tests/invariants.ts --bundle --platform=node --outfile=out/invariants.cjs --log-level=warning && node out/invariants.cjs && esbuild tests/indep.ts --bundle --platform=node --outfile=out/indep.cjs --log-level=warning && node out/indep.cjs",
+    "typecheck": "tsc --noEmit",
+    "build": "node tools/build.mjs",
+    "font": "python3 tools/gen_font.py",
+    "dist:win": "npm run build && electron-builder --win portable --publish never",
+    "ref": "python3 tools/ref.py"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.2",
+    "typescript": "5.6"
+  },
+  "main": "electron/main.js",
+  "author": "Oleksandr Hlushchenko",
+  "build": {
+    "appId": "ua.co2tool.calc",
+    "productName": "CO2 calculation tool",
+    "files": [
+      "dist/index.html",
+      "electron/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        "portable"
+      ]
+    },
+    "portable": {
+      "artifactName": "CO2-calculation-tool-${version}-portable.exe"
+    }
+  },
+  "license": "MIT"
+}

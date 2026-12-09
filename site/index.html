@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HP Calculation tools: CO₂, HTHP, HE (CoolProp)</title>
+<link rel="icon" href="data:,">
+<meta name="description" content="Open calculators for refrigeration and heat pumps built on CoolProp: transcritical CO2 plants, high-temperature heat pump cycles, heat exchangers (air coils, plate, shell-and-tube). Runs in the browser.">
+<style>
+  :root { --bg:#f4f6f8; --card:#fff; --ink:#18212b; --muted:#5b6876; --line:#d8dee5; --accent:#0f6fa8; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#10161c; --card:#19212a; --ink:#e5ebf0; --muted:#9aa8b6; --line:#2d3945; --accent:#56b6d2; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width:960px; margin:0 auto; padding:40px 20px 60px; }
+  h1 { margin:0 0 6px; font-size:30px; }
+  .sub { color:var(--muted); margin:0 0 28px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:16px; }
+  a.card { display:flex; flex-direction:column; gap:8px; padding:20px; background:var(--card); border:1px solid var(--line); border-radius:10px; color:inherit; text-decoration:none; }
+  a.card:hover, a.card:focus-visible { border-color:var(--accent); outline:none; }
+  a.card h2 { margin:0; font-size:20px; color:var(--accent); }
+  a.card p { margin:0; color:var(--muted); font-size:15px; }
+  a.card span { margin-top:auto; font-weight:600; }
+  footer { margin-top:36px; color:var(--muted); font-size:14px; }
+  footer a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>HP Calculation tools</h1>
+  <p class="sub">Open calculators for refrigeration and heat pumps built on <a href="https://coolprop.org">CoolProp</a>. Each one runs in the browser, on a computer or a phone, with nothing to install. Interface in Ukrainian and English.<br>
+  Відкриті калькулятори для холодильної техніки й теплових насосів на основі CoolProp. Працюють у браузері без встановлення.</p>
+  <div class="grid">
+    <a class="card" href="co2/">
+      <h2>CO₂ calculation tool</h2>
+      <p>Transcritical CO₂ (R744) refrigeration plants: single-stage and booster systems, parallel compressor, gas coolers, IHX, p-h and T-s diagrams, exergy, piping, winter mode, PDF and Excel reports.</p>
+      <span>Open →</span>
+    </a>
+    <a class="card" href="hthp/">
+      <h2>HTHP Calculation tool</h2>
+      <p>High-temperature heat-pump cycles: IHX, economizer, cascade, chains of heat pumps; pure fluids and mixtures of any composition; refrigerant search; water, air or steam as source and sink.</p>
+      <span>Open →</span>
+    </a>
+    <a class="card" href="he/">
+      <h2>HE Calculation tool</h2>
+      <p>Heat exchangers: finned-tube air coils calculated tube by tube, brazed plate and shell-and-tube; evaporators, condensers, gas coolers and liquid coolers with refrigerant blends, own mixtures and brines.</p>
+      <span>Open →</span>
+    </a>
+  </div>
+  <footer>
+    Source code and licences: <a href="SOURCE_URL">GitHub</a> (MIT). Fluid properties: CoolProp (MIT); please cite Bell et al. (2014), <a href="https://doi.org/10.1021/ie4033999">Ind. Eng. Chem. Res. 53(6)</a>.<br>
+    Engineering tools for preliminary design and teaching, provided without warranty.
+  </footer>
+</main>
+</body>
+</html>

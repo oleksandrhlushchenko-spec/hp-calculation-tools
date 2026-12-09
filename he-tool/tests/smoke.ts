@@ -1,0 +1,23 @@
+import { loadCP } from './node_cp';
+import { solveCoil, type CoilInput } from '../src/core/coil';
+await loadCP();
+const geom = { Do: 9.52e-3, tw: 0.35e-3, Pt: 25.4e-3, Pl: 22e-3, Nt: 24, Nr: 4, L: 1.0, Fp: 2.1e-3, tf: 0.12e-3, fin: 'plain' as const, kFin: 200, kTube: 390, Nc: 6 };
+const base: CoilInput = { geom, air: { t: 27, rh: 0.5, V: 5000 }, fluid: { name: 'Propane' }, kind: 'evap', te: 7, tLiq: 40, target: { by: 'sh', v: 5 }, arrangement: 'counter', nseg: 8 };
+let t = performance.now();
+const r = solveCoil(base);
+console.log('evap', (performance.now() - t).toFixed(0), 'ms', r.ok, r.err, r.warn, 'Q', (r.Q/1000).toFixed(2), 'kW m', (r.m*3600).toFixed(1), 'kg/h Qlat', (r.Qlat/1000).toFixed(2), 'cond', r.cond.toFixed(2), 'kg/h');
+console.log(' air out', r.air.tOut?.toFixed(2), (r.air.rhOut*100).toFixed(0)+'%', 'dpAir', r.air.dp?.toFixed(1), 'vface', r.air.vFace?.toFixed(2), 'ho', r.air.ho?.toFixed(1), 'j', r.air.j?.toFixed(4), 'f', r.air.f?.toFixed(4), 'etaF', r.air.etaF?.toFixed(3));
+console.log(' ref', r.ref, 'UA', r.UA?.toFixed(0), 'wet', r.wetShare?.toFixed(2), 'passes', r.passes, 'evals', r.evals, 'Ao', r.a.Ao.toFixed(2), 'Ai', r.a.Ai.toFixed(3));
+// energy balance
+const eb = r.air.mDry * (r.air.hIn - r.air.hOut);
+console.log(' energy balance air vs ref', (eb/1000).toFixed(3), (r.m * (r.ref.hOut - r.ref.hIn)/1000).toFixed(3), (r.Q/1000).toFixed(3));
+t = performance.now();
+const c = solveCoil({ ...base, kind: 'cond', tc: 45, tIn: 75, air: { t: 30, rh: 0.4, V: 6000 }, target: { by: 'sc', v: 3 } });
+console.log('cond', (performance.now() - t).toFixed(0), 'ms', c.ok, c.err, c.warn, 'Q', (c.Q/1000).toFixed(2), 'm', (c.m*3600).toFixed(1), 'tOut air', c.air.tOut?.toFixed(2), 'ref', c.ref.tOut?.toFixed(2), 'sc', c.ref.sc?.toFixed(2), 'dp', (c.ref.dp/1e3).toFixed(1), 'kPa charge', c.ref.charge?.toFixed(3));
+console.log(' eb', (c.air.mDry * (c.air.hIn - c.air.hOut)/1000).toFixed(3), (c.m*(c.ref.hOut-c.ref.hIn)/1000).toFixed(3));
+t = performance.now();
+const gcr = solveCoil({ ...base, fluid: { name: 'CarbonDioxide' }, kind: 'gc', pIn: 90e5, tIn: 110, air: { t: 30, rh: 0.4, V: 6000 }, target: { by: 'tout', v: 35 } });
+console.log('gc', (performance.now() - t).toFixed(0), 'ms', gcr.ok, gcr.err, gcr.warn, 'Q', (gcr.Q/1000).toFixed(2), 'm', (gcr.m*3600).toFixed(1), 'tOut', gcr.ref.tOut?.toFixed(2), 'dp', (gcr.ref.dp/1e3).toFixed(1), 'evals', gcr.evals);
+t = performance.now();
+const lq = solveCoil({ ...base, fluid: { name: 'MEG', frac: 0.3, incomp: true }, kind: 'liq', pIn: 3e5, tIn: 7, m: 0.4, target: { by: 'm' } });
+console.log('liq', (performance.now() - t).toFixed(0), 'ms', lq.ok, lq.err, lq.warn, 'Q', (lq.Q/1000).toFixed(2), 'tOut', lq.ref.tOut?.toFixed(2), 'air', lq.air.tOut?.toFixed(2), 'cond', lq.cond?.toFixed(2), 'wet', lq.wetShare?.toFixed(2), 'dp', (lq.ref.dp/1e3).toFixed(1));
