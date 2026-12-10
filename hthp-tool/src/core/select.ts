@@ -121,13 +121,18 @@ export function rank(rows: SelRow[], so: SelSort = { k: 'COP', desc: true }): Se
   };
   return [...rows].sort((a, b) => g(a) - g(b) || by(a, b) || (b.COP || 0) - (a.COP || 0) || a.name.localeCompare(b.name));
 }
-/** one candidate, then a check of CoolProp: a candidate that broke the module is reported as failed and the module
- *  is started anew, so the search goes on */
+/** a candidate that failed inside CoolProp rather than on the cycle: a broken module memory or a CoolProp exception */
+const CP_FAIL = /memory access|abort|getWasmTableEntry|vector|RuntimeError|unreachable|table index|out of bounds/i;
+const cpFailed = (r: SelRow) => { const e = r.err ?? ''; return !r.ok && e !== 'sel.slowmix' && !/binary pair/i.test(e) && (CP_FAIL.test(e) || /^err\.(fluid|calc|cp)\b/.test(e) || !e.startsWith('err.')); };
+/** one candidate, then a check of CoolProp. A candidate that fails inside CoolProp, or leaves the module broken, runs
+ *  once more on a fresh module: such a failure often comes from the candidates before it in the same module, so the
+ *  result does not depend on the order of the search (nor on how the candidates are shared between workers). Only a
+ *  candidate that fails on a fresh module too is reported as one CoolProp cannot compute. */
 export async function evalSafe(inp: Inputs, spec: FluidSpec, peMin: number): Promise<SelRow> {
   let row = evalCandidate(inp, spec, peMin);
-  if (!cpHealthy()) {
-    row = { ...row, ok: false, pass: false, err: 'sel.cpfail', COP: NaN };
-    await reloadCP();
-  }
+  if (cpHealthy() && !cpFailed(row)) return row;
+  if (!(await reloadCP())) return { ...row, ok: false, pass: false, err: 'sel.cpfail', COP: NaN };
+  row = evalCandidate(inp, spec, peMin);
+  if (!cpHealthy()) { row = { ...row, ok: false, pass: false, err: 'sel.cpfail', COP: NaN }; await reloadCP(); }
   return row;
 }

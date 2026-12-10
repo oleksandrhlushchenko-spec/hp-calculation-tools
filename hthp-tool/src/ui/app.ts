@@ -261,6 +261,7 @@ function workerMain(): void {
       try { await initCP(d.wasm); ctx.postMessage({ kind: 'ready' }); } catch (err) { ctx.postMessage({ kind: 'fail', err: String(err) }); }
     } else if (d.kind === 'calc') { latest = d; if (!running) { running = true; setTimeout(run, 0); } }
     else if (d.kind === 'sel') sel.start(d.id, d.inp, d.opts, d.from ?? 0, d.rows ?? []);
+    else if (d.kind === 'sel1') { if (d.fresh) await reloadCP(); ctx.postMessage({ kind: 'sel1r', id: d.id, k: d.k, row: await evalSafe(d.inp, d.spec, d.peMin) }); }
     else if (d.kind === 'selstop') sel.stop(d.id);
   };
 }
@@ -336,11 +337,6 @@ async function restart(why: 'hang' | 'stop' | 'crash'): Promise<void> {
   restarting = true; clearTimeout(dog);
   const was = cur; cur = null;
   worker.terminate(); worker = null; ready = false;
-  const R = selRes && selRes.running ? selRes : null;
-  if (why === 'hang' && was?.what === 'sel' && R && was.id === R.id && was.k !== undefined) {
-    const spec = selList(R.opts, R.rows)[was.k];
-    if (spec) { const q = specSafety(spec); R.rows.push({ spec, name: specName(spec), ok: false, err: 'sel.hang', pass: false, COP: NaN, etaEx: NaN, pc: NaN, pe: NaN, T2: NaN, vs: NaN, eco: false, limited: false, cls: q.cls, gwp: q.gwp, est: q.est }); }
-  }
   const calcHung = why === 'hang' && was?.what === 'calc' && was.id === reqId;
   if (calcHung) busy = false;
   try { worker = await spawn(); ready = true; } catch (e) { restarting = false; setStatus('err', `${t('st.nocp')}: ${esc(String(e))}`); return; }
@@ -348,12 +344,6 @@ async function restart(why: 'hang' | 'stop' | 'crash'): Promise<void> {
   if (calcHung) showErr('err.hang');
   else if (why === 'crash' && busy) { reqId++; retried = reqId; worker.postMessage({ kind: 'calc', id: reqId, inp: st.inp }); }
   else if (busy) { busy = false; calc(); }                        // the calculation that waited behind the stuck job
-  if (R && R.running) {
-    const from = R.rows.length;
-    if (R.stopReq || from >= selList(R.opts, R.rows).length) { R.running = false; R.stopped = !!R.stopReq; }
-    else worker.postMessage({ kind: 'sel', id: R.id, inp: R.inp, opts: R.opts, from, rows: R.rows });
-  }
-  selRender();
 }
 function calc(): void {
   clearTimeout(timer);
@@ -384,22 +374,101 @@ let selRes: { id: number; key: string; rows: SelRow[]; n: number; running: boole
 let localSel: ReturnType<typeof selRunner> | null = null;
 /** the conditions of a search: everything but the fluid and the cycle */
 const selKey = () => JSON.stringify({ ...st.inp, fluid: null, fluidL: null, cyc: null, pMode: null, pc: null, sel: st.sel });
+// The search runs on a pool of its own workers, one candidate per worker at a time, so that it uses the cores of
+// the computer and the calculation worker stays free. Candidates are independent; a stage of the ternary search
+// starts when the stage before it is complete (its list follows from those rows). A worker stuck in CoolProp is
+// dropped (its candidate marked) and replaced.
+interface PoolJob { id: number; k: number; spec: FluidSpec; again?: boolean }
+interface PoolW { w: Worker; job: PoolJob | null; dog: number }
+let pool: PoolW[] = [], poolSize = 0, poolIdle = 0, sel: { id: number; list: FluidSpec[]; next: number; out: number; again: PoolJob[] } | null = null, wasmBuf: Promise<ArrayBuffer> | null = null;
+// one core is left to the page and the calculation; a worker with CoolProp and its tables takes up to ~250 MB, so
+// the pool also stays within about a quarter of the memory of the device where the browser tells it
+const poolN = () => { const gb = (navigator as { deviceMemory?: number }).deviceMemory; return Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1, gb ? Math.floor(gb) : 8)); };
+async function poolSpawn(): Promise<PoolW | null> {
+  if (!SCRIPT_SRC || typeof Worker === 'undefined') return null;
+  wasmBuf ??= wasmBytes();
+  const wasm = (await wasmBuf).slice(0);
+  return new Promise<PoolW | null>(res => {
+    const w = new Worker(URL.createObjectURL(new Blob([SCRIPT_SRC], { type: 'text/javascript' }))), p: PoolW = { w, job: null, dog: 0 };
+    w.onmessage = e => {
+      const d = e.data;
+      if (d.kind === 'ready') res(p);
+      else if (d.kind === 'fail') { w.terminate(); res(null); }
+      else if (d.kind === 'sel1r') poolDone(p, d.id, d.row);
+    };
+    w.onerror = () => { w.terminate(); res(null); };
+    w.postMessage({ kind: 'init', wasm }, [wasm]);
+  });
+}
+/** keep the pool full: the missing workers start together */
+function poolFill(): void {
+  while (sel && pool.length + poolSize < poolN()) {
+    poolSize++;
+    void poolSpawn().then(p => { poolSize--; if (p) { pool.push(p); poolFeed(); } else if (!pool.length && !poolSize) selLocal(); });
+  }
+}
+function poolFeed(): void {
+  const S = sel, R = selRes;
+  if (!S || !R || R.id !== S.id) return;
+  if (S.next >= S.list.length && !S.out && !S.again.length) {
+    // a stage is complete: the next one of a ternary search, or the end
+    S.list = selList(R.opts, R.rows);
+    if (R.stopReq || S.next >= S.list.length) { R.running = false; R.stopped = !!R.stopReq; sel = null; poolRest(); selRender(); return; }
+  }
+  for (const p of pool) {
+    if (p.job || R.stopReq || (S.next >= S.list.length && !S.again.length)) continue;
+    const j: PoolJob = S.again.shift() ?? { id: S.id, k: S.next, spec: S.list[S.next++] };
+    p.job = j; S.out++;
+    p.dog = window.setTimeout(() => poolHang(p), HANG_SEL_MS);
+    p.w.postMessage({ kind: 'sel1', id: S.id, k: j.k, spec: j.spec, inp: R.inp, peMin: R.opts.peMin, fresh: !!j.again });
+  }
+  if (R.stopReq && !S.out) { R.running = false; R.stopped = true; sel = null; poolRest(); selRender(); }
+}
+/** a pool left idle for a minute gives its memory back; the next search starts it again */
+function poolRest(): void {
+  clearTimeout(poolIdle);
+  poolIdle = window.setTimeout(() => { if (!sel) { for (const p of pool) p.w.terminate(); pool = []; } }, 60000);
+}
+function poolDone(p: PoolW, id: number, row: SelRow): void {
+  clearTimeout(p.dog);
+  const j = p.job; p.job = null;
+  if (!j || !sel || j.id !== sel.id || !selRes || selRes.id !== id) { poolFeed(); return; }
+  sel.out--;
+  selRes.rows.push(row); selRes.lastName = row.name;
+  const L = sel.list.length;
+  selRes.n = sel.next >= L && !sel.out && !tern(selRes.opts) ? L : Math.max(L, selCount(selRes.opts));
+  poolFeed(); selRender();
+}
+function poolHang(p: PoolW): void {
+  const j = p.job; p.w.terminate(); pool = pool.filter(x => x !== p);
+  // a hang, like a broken module, often comes from the candidates the worker ran before: once more on a fresh worker
+  if (j && !j.again && sel && j.id === sel.id) { clearTimeout(p.dog); sel.out--; sel.again.push({ ...j, again: true }); }
+  else if (j) { const q = specSafety(j.spec); poolDone({ ...p, job: j }, j.id, { spec: j.spec, name: specName(j.spec), ok: false, err: 'sel.hang', pass: false, COP: NaN, etaEx: NaN, pc: NaN, pe: NaN, T2: NaN, vs: NaN, eco: false, limited: false, cls: q.cls, gwp: q.gwp, est: q.est }); }
+  poolFill();
+}
+/** no workers at all: the search on the page itself */
+function selLocal(): void {
+  const R = selRes; if (!R || !sel) return;
+  sel = null;
+  localSel ??= selRunner((m: unknown) => selMsg(m as { kind: string; id: number })); localSel.start(R.id, R.inp, R.opts);
+}
 function selGo(): void {
   if (selRes?.running) { selStop(); return; }
-  const id = ++selId, opts = clone(st.sel);
-  const msg = { kind: 'sel', id, inp: clone(st.inp), opts };
-  selRes = { id, key: selKey(), rows: [], n: selCount(opts), running: true, stopped: false, lastName: '', inp: msg.inp, opts };
-  if (worker) worker.postMessage(msg);
-  else { localSel ??= selRunner((m: unknown) => selMsg(m as { kind: string; id: number })); localSel.start(id, msg.inp, opts); }
+  const id = ++selId, opts = clone(st.sel), inp = clone(st.inp);
+  selRes = { id, key: selKey(), rows: [], n: selCount(opts), running: true, stopped: false, lastName: '', inp, opts };
+  sel = { id, list: selList(opts, []), next: 0, out: 0, again: [] }; clearTimeout(poolIdle);
+  if (!SCRIPT_SRC || typeof Worker === 'undefined') selLocal(); else { poolFeed(); poolFill(); }
   selRender();
 }
 function selStop(): void {
   if (!selRes) return;
   const R = selRes; R.stopReq = true;
-  if (worker) {
-    worker.postMessage({ kind: 'selstop', id: R.id });
-    // a worker stuck in CoolProp does not hear the stop: it is replaced
-    setTimeout(() => { if (selRes === R && R.running) void restart('stop'); }, 2000);
+  if (sel && sel.id === R.id) {
+    // the workers busy with a candidate are dropped at once (a stuck one would not hear a stop); the pool refills
+    // on the next search
+    for (const p of pool) if (p.job) { clearTimeout(p.dog); p.w.terminate(); }
+    pool = pool.filter(p => !p.job);
+    sel = null; R.running = false; R.stopped = true; poolRest(); selRender();
   } else localSel?.stop(R.id);
 }
 function selMsg(d: { kind: string; id: number; row?: SelRow; k?: number; n?: number; stopped?: boolean }): void {
