@@ -1,0 +1,19 @@
+diff --git a/src/emscripten_interface.cxx b/src/emscripten_interface.cxx
+index 7a70fdf..1a348f7 100644
+--- a/src/emscripten_interface.cxx
++++ b/src/emscripten_interface.cxx
+@@ -283,6 +283,14 @@ EMSCRIPTEN_BINDINGS(abstract_state_bindings) {
+         "get_mass_fractions", +[](CoolProp::AbstractState& self) { return vec_to_js_array(self.get_mass_fractions()); })
+ 
+       .function("update", &CoolProp::AbstractState::update)
++      .function("specify_phase", &CoolProp::AbstractState::specify_phase)
++      .function("unspecify_phase", &CoolProp::AbstractState::unspecify_phase)
++      .function(
++        "update_with_guess_T", +[](CoolProp::AbstractState& self, CoolProp::input_pairs pair, double v1, double v2, double T) {
++            CoolProp::GuessesStructure g; g.T = T; self.update_with_guesses(pair, v1, v2, g); })
++      .function(
++        "update_with_guess_rhomolar", +[](CoolProp::AbstractState& self, CoolProp::input_pairs pair, double v1, double v2, double T, double rhomolar) {
++            CoolProp::GuessesStructure g; g.T = T; g.rhomolar = rhomolar; self.update_with_guesses(pair, v1, v2, g); })
+ 
+       .function("T", &CoolProp::AbstractState::T)
+       .function("rhomolar", &CoolProp::AbstractState::rhomolar)

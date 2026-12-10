@@ -10,6 +10,8 @@ export interface CPState {
   T(): number; p(): number; hmass(): number; smass(): number; rhomass(): number; cpmass(): number; Q(): number; viscosity(): number;
   T_critical(): number; p_critical(): number; Tmax(): number; Tmin(): number; molar_mass(): number;
   build_phase_envelope(s: string): void; get_phase_envelope_data(): any;
+  /** imposed phase (our CoolProp build only; the official 8.1.0 JavaScript module has no such binding) */
+  specify_phase?(ph: unknown): void; unspecify_phase?(): void;
 }
 export interface CPModule {
   factory(backend: string, fluids: string): CPState;
@@ -26,6 +28,10 @@ export let cpGen = 0;
 let probeRef = NaN;
 /** input pairs as the embind enum values the module expects */
 export const PAIR: Record<'PT' | 'PQ' | 'QT' | 'HP' | 'PS', unknown> = { PT: null, PQ: null, QT: null, HP: null, PS: null };
+/** phases as embind enum values (null when the module has no imposed-phase binding) */
+export const PHASE: { liq: unknown; gas: unknown; sc: unknown } = { liq: null, gas: null, sc: null };
+/** use the imposed phase on the single-phase runs of mixture isobars (switch for comparisons) */
+export const phaseOpt = { on: true };
 
 /** wire an instantiated CoolProp module */
 export function setCP(m: CPModule, reload?: () => Promise<CPModule>): void {
@@ -33,6 +39,8 @@ export function setCP(m: CPModule, reload?: () => Promise<CPModule>): void {
   if (reload) reloader = reload;
   const I = m.input_pairs as any;
   PAIR.PT = I.PT_INPUTS; PAIR.PQ = I.PQ_INPUTS; PAIR.QT = I.QT_INPUTS; PAIR.HP = I.HmassP_INPUTS; PAIR.PS = I.PSmass_INPUTS;
+  const F = (m as any).phases;
+  PHASE.liq = F?.iphase_liquid ?? null; PHASE.gas = F?.iphase_gas ?? null; PHASE.sc = F?.iphase_supercritical ?? null;
 }
 export const cpReady = () => CP !== null;
 export function cp(): CPModule {

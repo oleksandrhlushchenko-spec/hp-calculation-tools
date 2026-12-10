@@ -2,7 +2,7 @@
 // (HEOS). The cycle never calls a slow (p, h) flash: every pressure level it meets is turned once into an isobar
 // table (T, h, s, density along the isobar from PT and PQ flashes) and states on it are interpolated with cubic
 // Hermite segments (dT/dh = 1/cp, ds/dh = 1/T). Isobars are cached per pressure.
-import { cp, cpGen, PAIR, cpErr, type CPState } from './cp';
+import { cp, cpGen, PAIR, PHASE, phaseOpt, cpErr, type CPState } from './cp';
 
 export const TK = 273.15;
 /** ASHRAE 34 safety class */
@@ -158,6 +158,9 @@ function estimatePairs(names: string[]): boolean {
   }
   return any || names.some((a, k) => names.slice(k + 1).some(b => EST.has(pairKey(a, b))));
 }
+
+/** counters of the imposed-phase runs (diagnostics) */
+export const phStat = { runs: 0, drop: 0, mism: 0 };
 
 export class Fluid {
   readonly spec: FluidSpec; readonly name: string; readonly pure: boolean;
@@ -330,13 +333,35 @@ export class Fluid {
     const one = (T: number): N | null => { const q = this.pT(p, T); return q && Number.isFinite(q.cp) && q.cp > 0 && Number.isFinite(q.h) ? { T, h: q.h, s: q.s, d: q.d, c: q.cp } : null; };
     // single-phase run between two temperatures: steps of 5 K, refined where the enthalpy step or the change of cp is
     // large; a node whose enthalpy does not rise with temperature (a failed flash) is dropped
-    const run = (Ta: number, Tb: number, hLo = -Infinity, hHi = Infinity): N[] => {
+    const run = (Ta: number, Tb: number, hLo = -Infinity, hHi = Infinity, ph: unknown = null): N[] => {
       if (Tb <= Ta) return [];
+      if (ph === null) return run0(Ta, Tb, hLo, hHi);
+      // a mixture well below its cricondenbar: the run lies entirely on one side of the phase envelope, so the phase is
+      // known and CoolProp skips its stability analysis (the same state, several times faster)
+      let seg: N[]; const st = { drop: 0 };
+      this.AS.specify_phase!(ph);
+      try { seg = run0(Ta, Tb, hLo, hHi, st); } finally { this.AS.unspecify_phase!(); }
+      // a node that failed or fell out of order under the imposed phase: the run may cross a phase boundary
+      phStat.runs++;
+      if (st.drop > 0) { phStat.drop++; return run0(Ta, Tb, hLo, hHi); }
+      // the imposed phase may not be the stable one (a liquid-liquid split at low temperature, or a dew point of a
+      // multicomponent mixture that the PQ flash puts too low; both lie at an end of the run): the node at each end is
+      // flashed again with the phase found by CoolProp; one that differs sends the whole run back to that
+      const n = seg.length;
+      for (let k = 0; k < n; k++) {
+        if (!(k === 0 || k === n - 1)) continue;
+        const q = seg[k], f = one(q.T);
+        if (!f || Math.abs(f.h - q.h) > 1e-9 * Math.abs(q.h) + 1e-3) { phStat.mism++; return run0(Ta, Tb, hLo, hHi); }
+      }
+      return seg;
+    };
+    const run0 = (Ta: number, Tb: number, hLo: number, hHi: number, st = { drop: 0 }): N[] => {
       const n = Math.max(1, Math.ceil((Tb - Ta) / STEP));
       let seg: N[] = [];
-      for (let k = 0; k <= n; k++) { const q = one(Ta + (Tb - Ta) * k / n); if (q && q.h > hLo && q.h < hHi) seg.push(q); }
+      for (let k = 0; k <= n; k++) { const q = one(Ta + (Tb - Ta) * k / n); if (q && q.h > hLo && q.h < hHi) seg.push(q); else st.drop++; }
       const clean = (a: N[]) => a.filter((q, k) => (k === 0 || q.h > a[k - 1].h) && (k === a.length - 1 || q.h < a[k + 1].h));
-      seg = clean(seg);
+      const n0 = seg.length;
+      seg = clean(seg); st.drop += n0 - seg.length;
       for (let pass = 0; pass < 7; pass++) {
         const out: N[] = []; let added = false;
         for (let k = 0; k < seg.length; k++) {
@@ -344,7 +369,7 @@ export class Fluid {
           const a = seg[k], b = seg[k + 1];
           if (!b) continue;
           const big = b.h - a.h > 12e3 || Math.max(a.c, b.c) / Math.min(a.c, b.c) > 1.25;
-          if (big && b.T - a.T > 0.02) { const m = one((a.T + b.T) / 2); if (m && m.h > a.h && m.h < b.h) { out.push(m); added = true; } }
+          if (big && b.T - a.T > 0.02) { const m = one((a.T + b.T) / 2); if (m && m.h > a.h && m.h < b.h) { out.push(m); added = true; } else st.drop++; }
         }
         seg = out;
         if (!added) break;
@@ -354,13 +379,15 @@ export class Fluid {
     let nodes: N[] = [];
     if (sat) {
       // liquid, two-phase from PQ flashes (h and s linear in quality for a pure fluid, a smooth T(h) for a mixture), vapour
-      const liq = run(this.Tlo, Math.min(Thi, sat.Tb - (this.pure ? 0.01 : 0.2)), -Infinity, sat.hb);
+      const env = this.pure ? null : this.envelope(), pTop = env ? Math.max(...env.p) : NaN;
+      const imp = !this.pure && phaseOpt.on && PHASE.liq !== null && typeof this.AS.specify_phase === 'function' && p < 0.8 * pTop;
+      const liq = run(this.Tlo, Math.min(Thi, sat.Tb - (this.pure ? 0.01 : 0.2)), -Infinity, sat.hb, imp ? PHASE.liq : null);
       const tp: N[] = [];
       const nq = this.pure ? 1 : 12;
       for (let k = 0; k <= nq; k++) {
         if (this.up(PAIR.PQ, p, k / nq)) tp.push({ T: this.AS.T(), h: this.AS.hmass(), s: this.AS.smass(), d: this.AS.rhomass(), c: NaN });
       }
-      const vap = run(Math.max(this.Tlo, sat.Td + (this.pure ? 0.01 : 0.2)), Thi, sat.hd, Infinity);
+      const vap = run(Math.max(this.Tlo, sat.Td + (this.pure ? 0.01 : 0.2)), Thi, sat.hd, Infinity, imp ? PHASE.gas : null);
       nodes = [...liq, ...tp, ...vap];
     } else {
       const cr = this.pure ? [] : this.envCross(p);
@@ -378,7 +405,12 @@ export class Fluid {
           }
         }
         nodes = [...liq, ...mid, ...vap];
-      } else nodes = run(this.Tlo, Thi);
+      } else {
+        // a mixture above its cricondenbar: single phase from end to end
+        const env = this.pure ? null : this.envelope(), pTop = env ? Math.max(...env.p) : NaN;
+        const imp = !this.pure && phaseOpt.on && PHASE.sc !== null && typeof this.AS.specify_phase === 'function' && p > 1.05 * pTop;
+        nodes = run(this.Tlo, Thi, -Infinity, Infinity, imp ? PHASE.sc : null);
+      }
     }
     const u: N[] = [];
     for (const q of nodes) if (!u.length || (q.h > u[u.length - 1].h + 1e-3 && q.T >= u[u.length - 1].T - 1e-6 && q.s > u[u.length - 1].s - 1e-9)) u.push(q);

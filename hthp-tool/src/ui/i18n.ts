@@ -16,6 +16,12 @@ export function ts(k: string): string { return D[k + '.s'] ? t(k + '.s') : t(k);
 const D: Record<string, [string, string]> = {
   'app.sub': ['розрахунок циклів високотемпературних теплових насосів', 'high-temperature heat pump cycles'],
   'menu.reset': ['Скинути', 'Reset'], 'menu.pdf': ['Звіт PDF', 'PDF report'], 'menu.xlsx': ['Excel', 'Excel'],
+  'menu.set': ['Налаштування', 'Settings'], 'u.gb': ['ГБ', 'GB'], 'u.mb': ['МБ', 'MB'], 'set.title': ['Налаштування програми', 'Program settings'],
+  'set.note': ['Підбір холодоагенту рахує варіанти паралельно, кожен потік зі своєю копією CoolProp. Більше потоків — швидше, але більше навантаження і пам’яті.', 'The refrigerant search runs candidates in parallel, each thread with its own copy of CoolProp. More threads are faster but take more CPU and memory.'],
+  'set.cores': ['Максимум потоків (ядер)', 'Maximum threads (cores)'], 'set.mem': ['Максимум пам’яті для підбору', 'Maximum memory for the search'],
+  'set.auto': ['Авто', 'Auto'], 'set.dev': ['У цьому пристрої', 'This device'], 'set.lp': ['логічних процесорів', 'logical processors'],
+  'set.devmem': ['пам’ять', 'memory'], 'set.devmem8': ['браузер не повідомляє більше 8 ГБ', 'the browser reports at most 8 GB'], 'set.nomem': ['браузер не повідомляє обсяг пам’яті', 'the browser does not report the memory'],
+  'set.per': ['Один потік займає до', 'One thread takes up to'], 'set.res': ['Підбір запустить потоків', 'Threads the search will start'], 'set.close': ['Закрити', 'Close'],
   'th.auto': ['Як у системі', 'System'], 'th.light': ['Світла тема', 'Light'], 'th.dark': ['Темна тема', 'Dark'],
   'ui.info': ['Пояснення', 'Explanation'],
   'g.cyc': ['Цикл', 'Cycle'],

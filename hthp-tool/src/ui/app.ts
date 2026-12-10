@@ -20,7 +20,9 @@ import { info } from './info';
 declare const __APP_VERSION__: string;
 type Theme = 'auto' | 'light' | 'dark';
 interface State { inp: Inputs; mode: 'calc' | 'sel'; tab: string; lang: Lang; open: Record<string, boolean>; theme?: Theme; mix: Record<string, boolean>; sel: SelOpts; selSort: SelSort;
-  cmpTy: CmpKind; cmpMk: string; cmpSort: { k: CmpKey; desc: boolean }; pipe: PipeSet }
+  cmpTy: CmpKind; cmpMk: string; cmpSort: { k: CmpKey; desc: boolean }; pipe: PipeSet;
+  /** limits of the search pool: threads and memory, GB; null = automatic */
+  perf?: { cores: number | null; memGB: number | null } }
 type CmpKey = 'mk' | 'm' | 'vol' | 'lam' | 'eta' | 'Qh' | 'W' | 'COP' | 'load';
 const KEY = 'hthptool.v1';
 const st: State = { inp: clone(DEFAULTS), mode: 'calc', tab: 'scheme', lang: 'uk', open: { 'g.cyc': true, 'g.fluid': true, 'g.src': true, 'g.sink': true, 'g.comp': true, 'g.pres': true }, mix: {}, sel: clone(SEL_DEFAULT), selSort: { k: 'COP', desc: true },
@@ -28,7 +30,7 @@ const st: State = { inp: clone(DEFAULTS), mode: 'calc', tab: 'scheme', lang: 'uk
 function clone<T>(x: T): T { return JSON.parse(JSON.stringify(x)); }
 try {
   const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
-  if (saved?.inp) { st.inp = { ...clone(DEFAULTS), ...saved.inp }; st.tab = saved.tab ?? st.tab; st.mode = saved.mode === 'sel' || saved.tab === 'sel' ? 'sel' : 'calc'; if (st.tab === 'sel') st.tab = 'scheme'; st.lang = saved.lang ?? st.lang; st.open = { ...st.open, ...(saved.open ?? {}) }; st.theme = saved.theme; st.mix = saved.mix ?? {}; st.sel = { ...st.sel, ...(saved.sel ?? {}) }; for (const k of ['fluid', 'fluidL'] as const) if (!st.inp[k]?.ids?.some(id => FLUIDS.some(f => f.id === id))) st.inp[k] = clone(DEFAULTS[k]); if (saved.selSort?.k in SEL_DESC) st.selSort = saved.selSort; if (!FLUIDS.some(f => f.id === st.sel.main && !f.nomix)) st.sel.main = 'R290'; if (CMP_KINDS.includes(saved.cmpTy)) st.cmpTy = saved.cmpTy; if (typeof saved.cmpMk === 'string') st.cmpMk = saved.cmpMk; if (saved.cmpSort?.k) st.cmpSort = saved.cmpSort; if (saved.pipe) st.pipe = { ...PIPE_DEFAULT, ...saved.pipe }; }
+  if (saved?.inp) { st.inp = { ...clone(DEFAULTS), ...saved.inp }; st.tab = saved.tab ?? st.tab; st.mode = saved.mode === 'sel' || saved.tab === 'sel' ? 'sel' : 'calc'; if (st.tab === 'sel') st.tab = 'scheme'; st.lang = saved.lang ?? st.lang; st.open = { ...st.open, ...(saved.open ?? {}) }; st.theme = saved.theme; st.mix = saved.mix ?? {}; st.sel = { ...st.sel, ...(saved.sel ?? {}) }; for (const k of ['fluid', 'fluidL'] as const) if (!st.inp[k]?.ids?.some(id => FLUIDS.some(f => f.id === id))) st.inp[k] = clone(DEFAULTS[k]); if (saved.selSort?.k in SEL_DESC) st.selSort = saved.selSort; if (!FLUIDS.some(f => f.id === st.sel.main && !f.nomix)) st.sel.main = 'R290'; if (CMP_KINDS.includes(saved.cmpTy)) st.cmpTy = saved.cmpTy; if (typeof saved.cmpMk === 'string') st.cmpMk = saved.cmpMk; if (saved.cmpSort?.k) st.cmpSort = saved.cmpSort; if (saved.pipe) st.pipe = { ...PIPE_DEFAULT, ...saved.pipe }; if (saved.perf) st.perf = saved.perf; }
 } catch { /* fresh start */ }
 // the chosen model leads its kind and maker; an unknown model falls back to the default
 { const c = cmpById(st.inp.cmp) ?? cmpById(DEFAULTS.cmp); if (c) { st.inp.cmp = c.id; st.cmpTy = c.ty; if (st.cmpMk && st.cmpMk !== c.mk) st.cmpMk = c.mk; } }
@@ -145,7 +147,7 @@ function shell(): void {
     `<header class="bar"><div class="brand"><strong>HTHP Calculation tool</strong><span class="sub">${t('app.sub')}</span><span class="ver">v${__APP_VERSION__}</span></div>`
     // phone: the menu folds behind the "more" button
     + `<button type="button" class="more" id="btn-more" aria-expanded="false" aria-controls="menu" aria-label="${t('mb.menu')}">⋯</button>`
-    + `<nav class="menu" id="menu"><button type="button" id="btn-reset">${t('menu.reset')}</button><button type="button" id="btn-pdf">${t('menu.pdf')}</button><button type="button" id="btn-xlsx">${t('menu.xlsx')}</button>`
+    + `<nav class="menu" id="menu"><button type="button" id="btn-reset">${t('menu.reset')}</button><button type="button" id="btn-pdf">${t('menu.pdf')}</button><button type="button" id="btn-xlsx">${t('menu.xlsx')}</button><button type="button" id="btn-set" class="ico" title="${t('menu.set')}" aria-label="${t('menu.set')}"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span class="lbl">${t('menu.set')}</span></button>`
     + `<div class="seg lang" role="group" aria-label="Language"><button type="button" data-lang="uk" aria-pressed="${st.lang === 'uk'}">UK</button><button type="button" data-lang="en" aria-pressed="${st.lang === 'en'}">EN</button></div>`
     + `<div class="seg lang theme" role="group">` + (['auto', 'light', 'dark'] as Theme[]).map(v => `<button type="button" data-theme-set="${v}" title="${t('th.' + v)}" aria-pressed="${(st.theme ?? 'auto') === v}">${{ auto: THEME_AUTO, light: '☀', dark: '☾' }[v]}</button>`).join('') + '</div></nav></header>'
     // two parts of the program: the calculation of a cycle and the search of a refrigerant
@@ -381,9 +383,21 @@ const selKey = () => JSON.stringify({ ...st.inp, fluid: null, fluidL: null, cyc:
 interface PoolJob { id: number; k: number; spec: FluidSpec; again?: boolean }
 interface PoolW { w: Worker; job: PoolJob | null; dog: number }
 let pool: PoolW[] = [], poolSize = 0, poolIdle = 0, sel: { id: number; list: FluidSpec[]; next: number; out: number; again: PoolJob[] } | null = null, wasmBuf: Promise<ArrayBuffer> | null = null;
-// one core is left to the page and the calculation; a worker with CoolProp and its tables takes up to ~250 MB, so
-// the pool also stays within about a quarter of the memory of the device where the browser tells it
-const poolN = () => { const gb = (navigator as { deviceMemory?: number }).deviceMemory; return Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1, gb ? Math.floor(gb) : 8)); };
+// The size of the pool: the settings give the most threads and the most memory (automatic: one logical processor
+// left to the page and the calculation, half of the memory the browser reports, which it caps at 8 GB). A worker with
+// CoolProp and its tables takes up to WORKER_MB.
+const WORKER_MB = 250;
+const hwCores = () => (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2;
+const devGB = (): number | undefined => (typeof navigator !== 'undefined' ? (navigator as { deviceMemory?: number }).deviceMemory : undefined);
+const autoCores = () => Math.max(1, hwCores() - 1), autoMem = () => { const g = devGB(); return g ? Math.max(0.5, g / 2) : 2; };
+const perfCores = () => Math.max(1, Math.min(hwCores(), st.perf?.cores ?? autoCores()));
+const perfMem = () => Math.max(0.25, st.perf?.memGB ?? autoMem());
+const poolN = () => Math.max(1, Math.min(perfCores(), Math.floor(perfMem() * 1024 / WORKER_MB)));
+/** fewer threads allowed: the idle workers above the limit stop now, the busy ones when their candidate is done */
+function poolTrim(): void {
+  const n = poolN();
+  while (pool.length > n) { const p = pool.find(x => !x.job); if (!p) break; p.w.terminate(); pool = pool.filter(x => x !== p); }
+}
 async function poolSpawn(): Promise<PoolW | null> {
   if (!SCRIPT_SRC || typeof Worker === 'undefined') return null;
   wasmBuf ??= wasmBytes();
@@ -434,6 +448,7 @@ function poolDone(p: PoolW, id: number, row: SelRow): void {
   const j = p.job; p.job = null;
   if (!j || !sel || j.id !== sel.id || !selRes || selRes.id !== id) { poolFeed(); return; }
   sel.out--;
+  poolTrim();
   selRes.rows.push(row); selRes.lastName = row.name;
   const L = sel.list.length;
   selRes.n = sel.next >= L && !sel.out && !tern(selRes.opts) ? L : Math.max(L, selCount(selRes.opts));
@@ -451,6 +466,35 @@ function selLocal(): void {
   const R = selRes; if (!R || !sel) return;
   sel = null;
   localSel ??= selRunner((m: unknown) => selMsg(m as { kind: string; id: number })); localSel.start(R.id, R.inp, R.opts);
+}
+// ---------------------------------------------------------------- settings of the program
+function setBody(): string {
+  const g = devGB(), mems = [0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32], c = st.perf?.cores ?? null, m = st.perf?.memGB ?? null;
+  const opt = (v: number | null, label: string, cur: number | null) => `<option value="${v ?? ''}"${v === cur ? ' selected' : ''}>${label}</option>`;
+  return `<h3>${t('set.title')}</h3><p class="muted small">${t('set.note')}</p>`
+    + `<label class="srow"><span>${t('set.cores')}</span><select id="set-cores">${opt(null, `${t('set.auto')} (${autoCores()})`, c)}${Array.from({ length: hwCores() }, (_, i) => opt(i + 1, String(i + 1), c)).join('')}</select></label>`
+    + `<label class="srow"><span>${t('set.mem')}</span><select id="set-mem">${opt(null, `${t('set.auto')} (${num(autoMem(), 1)} ${t('u.gb')})`, m)}${mems.map(v => opt(v, `${num(v, v < 1 ? 1 : 0)} ${t('u.gb')}`, m)).join('')}</select></label>`
+    + `<p class="small">${t('set.dev')}: ${hwCores()} ${t('set.lp')}, ${t('set.devmem')} ${g ? (g >= 8 ? `≥ 8 ${t('u.gb')} (${t('set.devmem8')})` : `${num(g, 1)} ${t('u.gb')}`) : t('set.nomem')}.<br>`
+    + `${t('set.per')} ~${WORKER_MB} ${t('u.mb')}. ${t('set.res')}: <b id="set-n">${poolN()}</b>.</p>`
+    + `<div class="srow end"><button type="button" id="set-close">${t('set.close')}</button></div>`;
+}
+function setOpen(): void {
+  let d = document.getElementById('setdlg') as HTMLDialogElement | null;
+  if (!d) {
+    d = document.createElement('dialog'); d.id = 'setdlg'; d.className = 'setdlg'; document.body.appendChild(d);
+    d.addEventListener('change', e => {
+      const el = e.target as HTMLSelectElement, v = el.value === '' ? null : +el.value;
+      const pf = { cores: st.perf?.cores ?? null, memGB: st.perf?.memGB ?? null };
+      if (el.id === 'set-cores') pf.cores = v; else if (el.id === 'set-mem') pf.memGB = v;
+      st.perf = pf;
+      save(); poolTrim(); if (sel) poolFill();
+      const n = document.getElementById('set-n'); if (n) n.textContent = String(poolN());
+    });
+    // a tap on the backdrop or the close button closes it (the dialog sits outside the app's own click handler)
+    d.addEventListener('click', e => { const el = e.target as Element; if (el === d || el.id === 'set-close') d!.close(); });
+  }
+  d.innerHTML = setBody();
+  d.showModal();
 }
 function selGo(): void {
   if (selRes?.running) { selStop(); return; }
@@ -1109,6 +1153,7 @@ function boot(): void {
     else if (b.id === 'btn-reset') { st.inp = clone(DEFAULTS); st.mix = {}; save(); rebuild(); calc(); }
     else if (b.id === 'btn-pdf') void doExport('pdf');
     else if (b.id === 'btn-xlsx') void doExport('xlsx');
+    else if (b.id === 'btn-set') setOpen();
     if (b.closest('#menu')) menuOpen(false);
   });
   // the drawer closes with its backdrop or Escape; the folded menu with a tap elsewhere
