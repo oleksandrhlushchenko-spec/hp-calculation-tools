@@ -1,5 +1,5 @@
 // Application shell: splash screen, menu bar, input rail, KPI strip and tabs. Recalculates on every input change.
-import { DEFAULTS, INJ_SH_MIN, PREC_DEF, PREC_AC, pmap, optBoth, recLimits, recSweep, type RecRow, type PMap, type OptBy, P_MIN, P_MAX, optLimited, pgcLim, TE2_MIN, noReceiver, solve, optimum, sweep, type Inputs, type Result, type SweepRow, type PtId, type SysType } from '../core/cycle';
+import { DEFAULTS, hasMT2, INJ_SH_MIN, PREC_DEF, PREC_AC, pmap, optBoth, recLimits, recSweep, type RecRow, type PMap, type OptBy, P_MIN, P_MAX, optLimited, pgcLim, TE2_MIN, noReceiver, solve, optimum, sweep, type Inputs, type Result, type SweepRow, type PtId, type SysType } from '../core/cycle';
 import { pipeTab, pipeNotes, pipeRows, pipeTable, cbTab, cbRows, cbTable, SEC_ORDER, PIPE_DEFAULT, P_ATM, CB_DEFAULT, type PipeState } from './pipes';
 import { BG, SAT, CRIT, Tph, sph } from '../core/props';
 import { t, num, setLang, getLang, setMainMT, setNoMT, type Lang } from './i18n';
@@ -34,6 +34,8 @@ interface Group { g: string; seg?: { key: string; opts: [string, string][]; when
 const man = (i: Inputs) => !i.cmpSrc || i.cmpSrc === 'eta';   // manual isentropic efficiencies (no compressor models)
 /** single-stage plant with MT evaporators */
 const isMT1 = (i: Inputs) => (i.sys === 's1' || i.sys === 's1p') && !!i.mainMT;
+/** the second MT line can be switched on: a booster with MT evaporators or a single-stage MT plant */
+const mt2Avail = (i: Inputs) => (isTwo(i) && !i.noMT) || isMT1(i);
 /** LT booster without MT evaporators */
 const isLTB = (i: Inputs) => (i.sys === 's2' || i.sys === 's2p') && !!i.noMT;
 const isTwo = (i: Inputs) => i.sys === 's2' || i.sys === 's2p', isPar = (i: Inputs) => i.sys === 's1p' || i.sys === 's2p', hasIhx2 = (i: Inputs) => i.sys !== 's1';
@@ -58,7 +60,7 @@ const GROUPS: Group[] = [
     ...([{ k: 'SHMT', label: 'f.SH', min: 0, max: 30, step: 0.5, unit: 'K', dec: 1, when: (i: Inputs) => i.feedMT !== 'pump' },
     { k: 'Q0MT', label: 'f.Q0MT', min: 0, max: 5000, step: 1, unit: 'u.kW', dec: 1 }, { k: 'dtsMT', label: 'f.dts', min: 0, max: 5, step: 0.1, unit: 'K', dec: 1 }, ...PUMP_ITEMS('feedMT', 'pnMT', 'pHMT', 'pEtaMT')] as Field[])
       .map(f => ({ ...f, when: (i: Inputs) => !i.noMT && (!f.when || f.when(i)) }))], readout: 'mt' },
-  { g: 'g.mt2', seg: FEED('feedMT2'), when: i => isTwo(i) && i.mt2Mode === 'on', items: [{ k: 'TeMT2', label: 'f.TeMT', min: -30, max: 25, step: 0.5, unit: '°C', dec: 1 }, { k: 'SHMT2', label: 'f.SH', min: 0, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => i.feedMT2 !== 'pump' },
+  { g: 'g.mt2', seg: FEED('feedMT2'), when: hasMT2, items: [{ k: 'TeMT2', label: 'f.TeMT', min: -30, max: 25, step: 0.5, unit: '°C', dec: 1 }, { k: 'SHMT2', label: 'f.SH', min: 0, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => i.feedMT2 !== 'pump' },
     { k: 'Q0MT2', label: 'f.Q0MT', min: 0, max: 5000, step: 1, unit: 'u.kW', dec: 1 }, { k: 'dtsMT2', label: 'f.dts', min: 0, max: 5, step: 0.1, unit: 'K', dec: 1 }, ...PUMP_ITEMS('feedMT2', 'pnMT2', 'pHMT2', 'pEtaMT2')], readout: 'mt2' },
   { g: 'g.rec', when: i => !noReceiver(i), seg: { key: 'recMode', opts: [['fixed', 'm.fixed'], ['opt', 'm.ropt']] },
     items: [{ k: 'prec', label: 'f.prec', min: 8, max: 73, step: 0.5, unit: 'u.bar', dec: 1 },
@@ -70,7 +72,7 @@ const GROUPS: Group[] = [
   { g: 'g.comp',
     items: [{ k: 'eta', label: 'f.eta', min: 0.3, max: 0.95, step: 0.01, unit: '', dec: 2, when: man }, { k: 'eta2', label: 'f.eta2', min: 0.3, max: 0.95, step: 0.01, unit: '', dec: 2, when: i => man(i) && isTwo(i) },
       { k: 'eta3', label: 'f.eta3', min: 0.3, max: 0.95, step: 0.01, unit: '', dec: 2, when: i => man(i) && isPar(i) }, { k: 'eta4', label: 'f.eta4', min: 0.3, max: 0.95, step: 0.01, unit: '', dec: 2, when: i => man(i) && i.lt2Mode === 'on' },
-      { k: 'eta5', label: 'f.eta5', min: 0.3, max: 0.95, step: 0.01, unit: '', dec: 2, when: i => man(i) && isTwo(i) && i.mt2Mode === 'on' },
+      { k: 'eta5', label: 'f.eta5', min: 0.3, max: 0.95, step: 0.01, unit: '', dec: 2, when: i => man(i) && hasMT2(i) },
       { k: 'cLoss', label: 'f.cLoss', min: 0, max: 0.3, step: 0.01, unit: '', dec: 2 }], readout: 'comp' },
   { g: 'g.ic', when: isTwo, seg: { key: 'icMode', opts: [['air', 'm.icair'], ['water', 'm.icwater']] },
     items: [{ k: 'icTa', label: 'f.icTa', min: 0, max: 80, step: 0.5, unit: '°C', dec: 1, when: i => i.icMode === 'air' },
@@ -107,7 +109,7 @@ function shell(): void {
     + `<label class="chk"><input type="checkbox" id="chk-par"${isPar(st.inp) ? ' checked' : ''}>${t('sys.par')}</label>`
     // second LT line (any system) and second MT line (two-stage only)
     + `<label class="chk"><input type="checkbox" id="chk-lt2Mode" data-chk="lt2Mode"${st.inp.lt2Mode === 'on' ? ' checked' : ''}>${t('sys.lt2')}</label>`
-    + `<label class="chk" id="lbl-mt2"${isTwo(st.inp) && !isLTB(st.inp) ? '' : ' hidden'}><input type="checkbox" id="chk-mt2Mode" data-chk="mt2Mode"${st.inp.mt2Mode === 'on' ? ' checked' : ''}>${t('sys.mt2')}</label>`
+    + `<label class="chk" id="lbl-mt2"${mt2Avail(st.inp) ? '' : ' hidden'}><input type="checkbox" id="chk-mt2Mode" data-chk="mt2Mode"${st.inp.mt2Mode === 'on' ? ' checked' : ''}>${t('sys.mt2')}</label>`
     + `<div class="lpbox" id="lpbox"${st.inp.sys === 's2p' && !isLTB(st.inp) ? '' : ' hidden'}><label for="sel-lp">${t('f.lpTo')}</label><select id="sel-lp">${(['mt', 'par'] as const).map(v => `<option value="${v}"${st.inp.lpTo === v ? ' selected' : ''}>${t('lp.' + v)}</option>`).join('')}</select></div></div>`;
   for (const g of GROUPS) {
     // a group that can be switched off carries its check box in the header, so it works with the group collapsed
@@ -646,13 +648,13 @@ function update(heavy?: { opt: Opt; sweep: SweepRow[] | null; rec?: RecOpt; recR
   const kw = (w: number) => (ok ? `${num(w / 1e3, 2)} ${t('u.kW')}` : '—');
   const show = (id: string, on: boolean) => { const el = document.getElementById(id)?.parentElement; if (el) el.hidden = !on; };
   set('k-eer', ok ? num(r.EER, 2) : '—'); set('m-eer', ok ? num(r.EER, 2) : '—'); set('r-eer', ok ? num(r.EER, 2) : '—'); set('m-n', kw(r.W)); set('k-q0', kw(r.Q0)); set('k-q0mt', kw(r.Q0MT)); set('k-qac', kw(r.Qac));
-  set('k-q0lt2', kw(r.Q0LT2)); set('k-q0mt2', kw(r.Q0MT2)); set('k-n4', kw(r.W4)); set('k-n5', kw(r.W5)); show('k-n5', isTwo(i) && i.mt2Mode === 'on'); show('k-q0lt2', i.lt2Mode === 'on'); show('k-n4', i.lt2Mode === 'on'); show('k-q0mt2', isTwo(i) && i.mt2Mode === 'on');
+  set('k-q0lt2', kw(r.Q0LT2)); set('k-q0mt2', kw(r.Q0MT2)); set('k-n4', kw(r.W4)); set('k-n5', kw(r.W5)); show('k-n5', hasMT2(i)); show('k-q0lt2', i.lt2Mode === 'on'); show('k-n4', i.lt2Mode === 'on'); show('k-q0mt2', hasMT2(i));
   set('k-n1', kw(r.W1)); set('k-np', kw(r.Wp)); show('k-np', ok && r.Wp > 0); set('k-n2', kw(r.W2)); set('k-n3', kw(r.W3)); set('k-qgc', kw(r.Qgc + (r.ok && r.ic.air ? 0 : r.Qic))); set('k-qair', kw(r.Qair + (r.ok && r.ic.air ? r.Qic : 0))); set('k-coph', ok ? num(r.COPh, 2) : '—');
   show('k-q0mt', isTwo(i) && !isLTB(i)); show('k-qac', i.acMode === 'on'); show('k-n2', isTwo(i)); show('k-n3', isPar(i));
   // the labels follow the system: LT / main compressor
   { const l = document.querySelector('label[for="n-T3"]'); if (l) l.textContent = t(i.gc4 === 'off' ? 'f.T3w' : 'f.T3'); }
   { const l = document.querySelector('#k-n1')?.previousElementSibling; if (l) l.textContent = t(isTwo(i) ? 'ks.n1lp' : 'ks.n1'); }
-  { const l = document.querySelector('#k-q0')?.previousElementSibling; if (l) l.textContent = t(i.lt2Mode === 'on' ? 'ks.q0lt1' : isTwo(i) ? 'ks.q0lt' : 'ks.q0'); }
+  { const l = document.querySelector('#k-q0')?.previousElementSibling; if (l) l.textContent = t(i.lt2Mode === 'on' || (isMT1(i) && hasMT2(i)) ? 'ks.q0lt1' : isTwo(i) || isMT1(i) ? 'ks.q0lt' : 'ks.q0'); }
   { const l = document.querySelector('#k-q0mt')?.previousElementSibling; if (l) l.textContent = t(i.mt2Mode === 'on' ? 'ks.q0mt1' : 'ks.q0mt'); }
   const status = $('status');
   // the cycle warnings, then the pipework findings
@@ -701,7 +703,7 @@ function update(heavy?: { opt: Opt; sweep: SweepRow[] | null; rec?: RecOpt; recR
   // only the groups and fields of the chosen system type are shown
   for (const g of GROUPS) { const el = document.getElementById('grp-' + g.g.slice(2)); if (el) el.hidden = !!g.when && !g.when(i);
     const sb = g.seg && document.getElementById('segbox-' + g.seg.key); if (sb) sb.hidden = !!g.seg!.when && !g.seg!.when(i); }
-  { const lb = document.getElementById('lpbox'); if (lb) lb.hidden = i.sys !== 's2p' || isLTB(i); const l2 = document.getElementById('lbl-mt2'); if (l2) l2.hidden = !isTwo(i) || isLTB(i); }
+  { const lb = document.getElementById('lpbox'); if (lb) lb.hidden = i.sys !== 's2p' || isLTB(i); const l2 = document.getElementById('lbl-mt2'); if (l2) l2.hidden = !mt2Avail(i); }
   for (const f of FIELDS()) { const el = document.getElementById('fld-' + f.k); if (el) el.hidden = !!f.when && !f.when(i); }
   const pane = $('pane');
   fitPlots(pane);

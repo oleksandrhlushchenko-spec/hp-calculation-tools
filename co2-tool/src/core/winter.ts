@@ -3,7 +3,7 @@
 // gas-cooler pressure is the one of the best EER not below that limit. The compressor sets are the ones chosen for the
 // design point (no selection here): for every stage the check finds how its compressors run on the winter flow and
 // whether they can run at all (the smallest flow of one unit, application limits, discharge temperature).
-import { solve, inLim, P_MAX, type Inputs, type Result, type OptBy } from './cycle';
+import { solve, inLim, hasMT2, P_MAX, type Inputs, type Result, type OptBy } from './cycle';
 import { satT, CRIT } from './props';
 import { vfdSet, type StageKey, type StageRes } from './comp';
 
@@ -18,11 +18,12 @@ export const WIN_PAR_MIN = 0.25;
 export const WIN_DT_TE = 3;
 export function winT3(i: Inputs): number {
   const two = i.sys === 's2' || i.sys === 's2p';
-  const te = Math.max(i.Te, two ? i.TeMT : -Infinity, two && i.mt2Mode === 'on' ? i.TeMT2 : -Infinity);
+  const te = Math.max(i.Te, two ? i.TeMT : -Infinity, hasMT2(i) ? i.TeMT2 : -Infinity);
   return Math.max(i.wT3, te + WIN_DT_TE);
 }
 export function winInputs(i: Inputs): Inputs {
-  const lt = i.wLT / 100, mt = i.wMT / 100, T3 = winT3(i);
+  // a single-stage MT plant has one load share for both of its lines
+  const lt = i.wLT / 100, mt = (i.sys === 's2' || i.sys === 's2p' ? i.wMT : i.wLT) / 100, T3 = winT3(i);
   const w: Inputs = { ...i, Q0: i.Q0 * lt, Q0LT2: i.Q0LT2 * lt, Q0MT: i.Q0MT * mt, Q0MT2: i.Q0MT2 * mt, T3, prec: i.wPrec, recMode: 'fixed', acMode: 'off' };
   // the air-cooled desuperheater keeps its approach to the outdoor air
   if (i.icMode === 'air') w.icTa = Math.min(i.icTa, T3 + Math.max(0, i.icTa - i.T3));

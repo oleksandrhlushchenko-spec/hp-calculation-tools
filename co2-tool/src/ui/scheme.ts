@@ -91,6 +91,7 @@ export function scheme(inp: Inputs, r: Result, pipes?: Record<string, string>): 
   const zone = (z: number[], label: string, bottom = false) => `<rect class="zone" x="${z[0]}" y="${z[1]}" width="${z[2]}" height="${z[3]}" rx="10"/><text class="zl" x="${z[0] + 10}" y="${bottom ? z[1] + z[3] - 8 : z[1] + 16}">${esc(label)}</text>`;
   s += zone(ZC, t('z.comp'), true) + zone(ZG, t('z.gc'), true) + zone(ZR, t('z.rec')) + zone(ZL, t('z.lt'), true);
   if (two && !r.noMT) s += zone(ZM, t('z.mt'));
+  else if (!two && mt2) s += zone(ZM, t('z.mt2'));                // single-stage MT plant: its second MT line
 
   // ---- gas coolers: water in at the right (cold CO2 end), out at the left (counter-flow)
   const GT = 90 - HH / 2;
@@ -181,12 +182,16 @@ export function scheme(inp: Inputs, r: Result, pipes?: Record<string, string>): 
   s += hx(750, 496, [['eqt', t('s.ihx')], ['eqv', r.ihx1 ? kW(r.Qx) : t('r.off')], ['eql', r.ihx1 ? `ε ${num(inp.eps, 2)}` : '']], !r.ihx1);
   if (lt2) s += hx(750, YL2, [['eqt', t('s.ihx3')], ['eqv', r.Qx3 > 1 ? kW(r.Qx3) : t('r.off')], ['eql', inp.ihx3Mode === 'off' ? '' : `ε ${num(inp.eps3, 2)}`]], inp.ihx3Mode === 'off');
   s += vvalve(XL, 642) + `<text class="eql" x="${XL - 16}" y="646" text-anchor="end">${t('s.eev')}</text>`;
-  s += ev(XL, YE, [['eqt', lt2 ? t('s.evlt1') : t('s.evlt')], ['eqv', `${kW(r.Q0)} · x ${num(r.x5, 2)}`], ['eql', `${t('s.sh')} ${num(inp.SH, 1)} K`]]);
+  s += ev(XL, YE, [['eqt', lt2 || (r.mainMT && mt2) ? t('s.evlt1') : t('s.evlt')], ['eqv', `${kW(r.Q0)} · x ${num(r.x5, 2)}`], ['eql', `${t('s.sh')} ${num(inp.SH, 1)} K`]]);
   if (lt2) {
     s += vvalve(XE2, 642) + `<text class="eql" x="${XE2 - 16}" y="646" text-anchor="end">${t('s.eev2')}</text>`;
     s += ev(XE2, YE, [['eqt', t('s.evlt2')], ['eqv', `${kW(r.Q0LT2)} · x ${num(r.x5LT2, 2)}`], ['eql', `${t('s.sh')} ${num(inp.SH2, 1)} K`]]);
   }
+  // single-stage MT plant: the riser goes up to its second MT line only
+  if (!two && mt2) s += line('l-mp', `M${XL} ${YT}H${XMR}V${YM2}H553`) + line('l-mt2', `M527 ${YM2}H${ME + EW / 2}M${ME - EW / 2} ${YM2}H${CXc + RC}`)
+    + arrow(680, YT, 'l', 'a-mp') + arrow(XMR, 520, 'u', 'a-mp') + arrow(260, YM2, 'l', 'a-mt2');
   // MT circuit
+  if (!two && mt2) s += ev(ME, YM2, [['eqt', t('s.evmt2')], ['eqv', `${kW(r.Q0MT2)} · x ${num(r.x5MT2, 2)}`]]) + valve(540, YM2);
   if (two) {
     if (!r.noMT) s += ev(ME, YMT1, [['eqt', mt2 ? t('s.evmt1') : t('s.evmt')], ['eqv', `${kW(r.Q0MT)} · x ${num(r.x5MT, 2)}`]]) + valve(540, YMT1);
     if (mt2) s += ev(ME, YM2, [['eqt', t('s.evmt2')], ['eqv', `${kW(r.Q0MT2)} · x ${num(r.x5MT2, 2)}`]]) + valve(540, YM2);
@@ -194,7 +199,7 @@ export function scheme(inp: Inputs, r: Result, pipes?: Record<string, string>): 
   // compressors and the desuperheater
   if (par) s += comp(CXc, YPK, RC, t('s.par'));
   if (two) s += comp(CXc, YHP, RC, t('s.hp')) + comp(CXc, YL1, RC, t('s.lp')) + hx(XD, YDS, [['eqt', t('s.ic')]]);
-  else s += comp(CXc, YL1, RC, t('s.cm'));
+  else s += comp(CXc, YL1, RC, r.mainMT && mt2 ? t('s.hp') : t('s.cm'));   // single-stage MT plant with MT-2: its main compressor is MT-1
   if (mt2) s += comp(CXc, YM2, RC, t('s.cm5'));
   if (lt2) s += comp(CXc, YL2, RC, t('s.cm4'));
   s += injLine(r, YHP);
@@ -228,7 +233,8 @@ export function scheme(inp: Inputs, r: Result, pipes?: Record<string, string>): 
     if (!r.noMT) s += at(ME - EW / 2, YMT1, 'm6', ME - EW / 2 - 14, YMT1 - 16) + at(510, YMT1, 'm5', 510, YMT1 + 18) + at(300, 248, 'ms', r.inj?.m > 0 ? 318 : 284, 248);
     s += at(280, 315, 'j', 302, 315);
     if (mt2) s += at(ME - EW / 2, YM2, 'n6', ME - EW / 2 - 14, YM2 - 16) + at(185, YM2, 'n1', 185, YM2 - 16) + at(90, YM2 - 36, 'n2', 90, YM2 - 20) + at(510, YM2, 'n5', 510, YM2 + 18);
-  } else if (lt2 || par) s += at(90, YL1 - 36, 'c2', 90, YL1 - 20);
+  } else if (lt2 || par || mt2) s += at(90, YL1 - 36, 'c2', 90, YL1 - 20);
+  if (!two && mt2) s += at(ME - EW / 2, YM2, 'n6', ME - EW / 2 - 14, YM2 - 16) + at(185, YM2, 'n1', 185, YM2 - 16) + at(90, YM2 - 36, 'n2', 90, YM2 - 20) + at(510, YM2, 'n5', 510, YM2 + 18);
   if (par) s += at(90, YPK - 36, 'p2', 90, YPK - 20);
   if (lt2) {
     s += at(XE2 + EW / 2, YE, 'b6', XE2 + EW / 2 + 16, YE + 18) + at(XL - HW / 2 - 20, YL2, 'b1x', XL - HW / 2 - 34, YL2 - 16) + at(CXc + 40, YL2, 'b1', CXc + 40, YL2 + 18) + at(XE2, 658, 'b5', XE2 + 27, 650);
@@ -256,7 +262,7 @@ export function scheme(inp: Inputs, r: Result, pipes?: Record<string, string>): 
 const T = { YPK: 200, YHP: 262, YM2: 581, YDS: 760, YL1: 880, YL2: 950, YJ: 826, XE2: 955, ME: 405, YMT: [225, 480] };
 function pipeAtTall(r: Result): Record<string, [number, number]> {
   const s1 = r.sys === 's1', pu = r.pu, fy = (k: number, yE: number) => (pu[k] ? yE + 185 : yE);
-  const f1 = fy(2, T.YMT[0]), f2 = r.mt2 ? fy(3, T.YMT[1]) : NaN;
+  const f1 = fy(2, T.YMT[0]), f2 = r.mt2 ? fy(3, r.two ? T.YMT[1] : T.YMT[0]) : NaN;
   return {
     suc: [420, T.YL1], suc2: [420, T.YL2], evo: [656, 600], evo2: pu[1] ? [1010, 620] : [1042, 640], lpd: [170, T.YJ], hps: [XD, 680],
     mts: pu[2] ? [255, 322] : [300, 244], mts2: [260, T.YM2], dis3: [HX + 40, T.YM2 - 36], cdis: [HX + 40, r.two ? T.YHP - 36 : T.YL1 - 36], pdis: [HX + 40, T.YPK - 36],
@@ -288,6 +294,7 @@ function schemeTall(inp: Inputs, r: Result, pipes?: Record<string, string>): str
   const zone = (z: number[], label: string, bottom = false) => `<rect class="zone" x="${z[0]}" y="${z[1]}" width="${z[2]}" height="${z[3]}" rx="10"/><text class="zl" x="${z[0] + 10}" y="${bottom ? z[1] + z[3] - 8 : z[1] + 16}">${esc(label)}</text>`;
   s += zone([15, 168, 240, 832], t('z.comp'), true) + zone(ZG, t('z.gc'), true) + zone(ZR, nr ? t('s.cr' + (k0 + 1)) : t('z.rec'), nr);
   if (nr && !two) s += zone([275, 168, 310, 262], t('z.lt1'), true);
+  else if (!two && mt2) s += zone([275, 168, 310, 262], t('z.mt2'));
   if (two) s += (r.noMT ? '' : zone([275, 168, 310, 532], t('z.mt'), nr)) + `<path class="zone" d="M605 450H1060V1000H275V720H605Z"/><text class="zl" x="285" y="992">${esc(t('z.lt'))}</text>`;
   else s += zone([275, 450, 785, 550], t('z.lt'), true);
 
@@ -334,7 +341,7 @@ function schemeTall(inp: Inputs, r: Result, pipes?: Record<string, string>): str
     s += line(cls, `M720 392H573M547 392H520V${yE}H${ME0 + EW / 2}`) + arrow(640, 392, 'l', a) + arrow(520, 300, 'u', a);
     s += line(cls + ' wet', `M${ME0 - EW / 2} ${yE}H300V176H760V350`) + arrow(300, 200, 'u', a) + arrow(600, 176, 'r', a) + arrow(760, 300, 'd', a);
     s += pump(560, 392, 'r', t('s.pu' + (k0 + 1)), 548, 420).replace(`M${560 - 7} ${392 - 9}L${560 + 10} ${392}L${560 - 7} ${392 + 9}Z`, `M${560 + 7} ${392 - 9}L${560 - 10} ${392}L${560 + 7} ${392 + 9}Z`);
-    s += evPu(ME0, yE, k0 === 2 ? (mt2 ? t('s.evmt1') : t('s.evmt')) : (lt2 ? t('s.evlt1') : t('s.evlt')), k0 === 2 ? r.Q0MT : r.Q0, k0);
+    s += evPu(ME0, yE, k0 === 2 ? (mt2 ? t('s.evmt1') : t('s.evmt')) : (lt2 || (r.mainMT && mt2) ? t('s.evlt1') : t('s.evlt')), k0 === 2 ? r.Q0MT : r.Q0, k0);
   }
   // LT circuit: liquid down through IHX-1 and IHX-3 to the distribution point (single stage without a receiver: only for LT-2)
   if (!(nr && !two) || lt2) s += line('l-mp', `M${XL} 406V633`) + arrow(XL, 440, 'd', 'a-mp') + (lt2 || two ? dot(XL, YT) : '');
@@ -358,9 +365,11 @@ function schemeTall(inp: Inputs, r: Result, pipes?: Record<string, string>): str
     s += line('l-lp2', `M705 ${YL2}H640V${T.YL2}H${CXc + RC}`) + arrow(640, 760, 'd', 'a-lp2') + arrow(420, T.YL2, 'l', 'a-lp2');
     if (two) s += line(r.lpp ? 'l-mp' : 'l-mt', `M${CXc} ${T.YL2 - RC}V${T.YL2 - RC - 12}H90V${T.YJ}H${CXc}`) + arrow(90, 880, 'u', r.lpp ? 'a-mp' : 'a-mt') + dot(CXc, T.YJ);
   }
-  // MT circuit: riser from the distribution point to the line modules
-  if (two) {
-    const feedY = [...(nr || r.noMT ? [] : [pu[2] ? T.YMT[0] + 185 : T.YMT[0]]), ...(mt2 ? [pu[3] ? T.YMT[1] + 185 : T.YMT[1]] : [])];
+  // MT circuit: riser from the distribution point to the line modules (a single-stage MT plant: its second MT line
+  // alone, at the place of the MT-1 one)
+  const yM2 = two ? T.YMT[1] : T.YMT[0];
+  if (two || mt2) {
+    const feedY = [...(!two || nr || r.noMT ? [] : [pu[2] ? T.YMT[0] + 185 : T.YMT[0]]), ...(mt2 ? [pu[3] ? yM2 + 185 : yM2] : [])];
     const top = Math.min(YT, ...feedY), bot = Math.max(YT, ...feedY);
     const up = feedY.filter(y => y < YT), down = feedY.filter(y => y > YT);
     if (feedY.length) s += line('l-mp', `M${XL} ${YT}H${XMR}M${XMR} ${bot}V${top}`) + arrow(680, YT, 'l', 'a-mp')
@@ -373,7 +382,8 @@ function schemeTall(inp: Inputs, r: Result, pipes?: Record<string, string>): str
         const yS = yE + 105, yP = yE + 161, yF = yE + 185;
         m += line('l-mp', `M${XMR} ${yF}H573`) + line(cls, `M547 ${yF}H400V${yS + 18}M450 ${yS + 18}V${yP - 13}M463 ${yP}H520V${yE}H${T.ME + EW / 2}`) + arrow(470, yF, 'l', a) + arrow(520, yE + 75, 'u', a);
         m += line(cls + ' wet', `M${T.ME - EW / 2} ${yE}H300V${yE + 65}H345V${yS - 18}`) + arrow(300, yE + 37, 'd', a);
-        m += line(cls, k === 2 ? `M330 ${yS - 4}H230V${T.YHP}H${XD}` : `M330 ${yS - 4}H${CXc + RC}`) + arrow(280, yS - 4, 'l', a) + (k === 2 ? dot(230, T.YHP) : '');
+        // a single-stage MT plant has its MT-2 module higher than the MT-2 compressor
+        m += line(cls, k === 2 ? `M330 ${yS - 4}H230V${T.YHP}H${XD}` : two ? `M330 ${yS - 4}H${CXc + RC}` : `M330 ${yS - 4}H300V${T.YM2}H${CXc + RC}`) + arrow(280, yS - 4, 'l', a) + (k === 2 ? dot(230, T.YHP) : '');
         m += vessel(T.ME, yS, t('s.cr' + (k + 1))) + pump(450, yP, 'r', t('s.pu' + (k + 1)), 472, yP + 16) + valve(560, yF) + `<text class="eql" x="560" y="${yF - 14}" text-anchor="middle">${t('s.lv')}</text>`;
         m += evPu(T.ME, yE, title, k === 2 ? r.Q0MT : r.Q0MT2, k);
       } else {
@@ -382,7 +392,9 @@ function schemeTall(inp: Inputs, r: Result, pipes?: Record<string, string>): str
       }
       return m;
     };
-    s += (nr || r.noMT ? '' : mod(2, T.YMT[0])) + (mt2 ? mod(3, T.YMT[1]) : '');
+    s += (!two || nr || r.noMT ? '' : mod(2, T.YMT[0])) + (mt2 ? mod(3, yM2) : '');
+  }
+  if (two) {
     // LT-1 (LP) stage - (LT-2 joins) - desuperheater - HP suction (or the parallel suction with LP -> parallel)
     s += line(r.lpp ? 'l-mp' : 'l-mt', `M${CXc} ${T.YL1 - RC}V${T.YJ}H${XD}V${T.YDS + HH / 2}M${XD} ${T.YDS - HH / 2}V${r.lpp ? T.YPK : T.YHP}`) + line('l-mt', `M${XD} ${T.YHP}H${CXc + RC}`)
       + arrow(XD, 700, 'u', r.lpp ? 'a-mp' : 'a-mt') + (r.lpp ? '' : dot(XD, T.YHP));
@@ -407,7 +419,7 @@ function schemeTall(inp: Inputs, r: Result, pipes?: Record<string, string>): str
   else if (!par && !nr) s += vvalve(XFL, 304) + `<text class="eql" x="${XFL - 16}" y="308" text-anchor="end">${t('s.fgv')}</text>`;
   s += hx(750, 496, [['eqt', t('s.ihx')], ['eqv', r.ihx1 ? kW(r.Qx) : t('r.off')], ['eql', r.ihx1 ? `ε ${num(inp.eps, 2)}` : '']], !r.ihx1);
   if (lt2) s += hx(750, YL2, [['eqt', t('s.ihx3')], ['eqv', r.Qx3 > 1 ? kW(r.Qx3) : t('r.off')], ['eql', inp.ihx3Mode === 'off' ? '' : `ε ${num(inp.eps3, 2)}`]], inp.ihx3Mode === 'off');
-  const lt1t = lt2 ? t('s.evlt1') : t('s.evlt');
+  const lt1t = lt2 || (r.mainMT && mt2) ? t('s.evlt1') : t('s.evlt');
   if (!(nr && !two)) s += vvalve(XL, 642) + `<text class="eql" x="${XL - 16}" y="646" text-anchor="end">${pu[0] ? t('s.lv') : t('s.eev')}</text>`;
   if (!(nr && !two)) s += pu[0] ? vessel(XL, 686, t('s.cr1')) + pump(712, 738, 'd', t('s.pu1'), 730, 742) + evPu(XL, 805, lt1t, r.Q0, 0) : evDx(XL, YE, lt1t, r.Q0, r.x5, inp.SH);
   if (lt2) {
@@ -417,7 +429,7 @@ function schemeTall(inp: Inputs, r: Result, pipes?: Record<string, string>): str
   }
   if (par) s += comp(CXc, T.YPK, RC, t('s.par'));
   if (two) s += comp(CXc, T.YHP, RC, t('s.hp')) + comp(CXc, T.YL1, RC, t('s.lp')) + hx(XD, T.YDS, [['eqt', t('s.ic')]]);
-  else s += comp(CXc, T.YL1, RC, t('s.cm'));
+  else s += comp(CXc, T.YL1, RC, r.mainMT && mt2 ? t('s.hp') : t('s.cm'));
   if (mt2) s += comp(CXc, T.YM2, RC, t('s.cm5'));
   if (lt2) s += comp(CXc, T.YL2, RC, t('s.cm4'));
   // pumped MT-1 module: along y = 440 under it, up the gap between the zones into its gas line (y 322)
@@ -453,7 +465,14 @@ function schemeTall(inp: Inputs, r: Result, pipes?: Record<string, string>): str
       else s += at(510, 480, 'n5', 510, 498) + at(330, 480, 'n6', 316, 464);
       s += at(185, T.YM2, 'n1', 185, T.YM2 - 16) + at(90, T.YM2 - 36, 'n2', 90, T.YM2 - 20);
     }
-  } else if (lt2 || par) s += at(90, T.YL1 - 36, 'c2', 90, T.YL1 - 20);
+  } else if (lt2 || par || mt2) s += at(90, T.YL1 - 36, 'c2', 90, T.YL1 - 20);
+  // single-stage MT plant: its second MT line at the place of the MT-1 one
+  if (!two && mt2) {
+    const dy = T.YMT[0] - T.YMT[1];
+    if (pu[3]) s += at(500, 665 + dy, 'n5', 500, 681 + dy) + at(330, 581 + dy, 'n6', 316, 565 + dy) + at(450, 615 + dy, 'z1', 432, 617 + dy) + at(500, 641 + dy, 'z2', 500, 625 + dy) + at(300, 513 + dy, 'z3', 284, 513 + dy);
+    else s += at(510, 480 + dy, 'n5', 510, 498 + dy) + at(330, 480 + dy, 'n6', 316, 464 + dy);
+    s += at(185, T.YM2, 'n1', 185, T.YM2 - 16) + at(90, T.YM2 - 36, 'n2', 90, T.YM2 - 20);
+  }
   if (par) s += at(90, T.YPK - 36, 'p2', 90, T.YPK - 20);
   if (lt2) {
     const X2 = T.XE2;

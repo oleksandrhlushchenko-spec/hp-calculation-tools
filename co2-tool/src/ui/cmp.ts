@@ -3,7 +3,7 @@
 // efficiencies, application limits with the operating points).
 import { AUTO_DEFAULT, type AutoVar, type AutoSet } from '../core/autopick';
 import { CMP_SRC, CMP_HAS, MAX_TYPES, STAGES, models, model, evalStage, type CmpType, type StageKey, type StageRes, type CmpModel } from '../core/comp';
-import type { Inputs, Result } from '../core/cycle';
+import { hasMT2, type Inputs, type Result } from '../core/cycle';
 import { t, num } from './i18n';
 import { info, infoRow } from './info';
 import { esc } from './plot';
@@ -11,7 +11,7 @@ import { esc } from './plot';
 const isTwo = (i: Inputs) => i.sys === 's2' || i.sys === 's2p', isPar = (i: Inputs) => i.sys === 's1p' || i.sys === 's2p';
 /** the compressor stages of the chosen system */
 export function stagesOf(i: Inputs): StageKey[] {
-  return STAGES.filter(k => k === 'CM' || (k === 'HP' && isTwo(i)) || (k === 'PAR' && isPar(i)) || (k === 'LT2' && i.lt2Mode === 'on') || (k === 'MT2' && isTwo(i) && i.mt2Mode === 'on'));
+  return STAGES.filter(k => k === 'CM' || (k === 'HP' && isTwo(i)) || (k === 'PAR' && isPar(i)) || (k === 'LT2' && i.lt2Mode === 'on') || (k === 'MT2' && hasMT2(i)));
 }
 /** subcritical (LT) compressors on the LP stages of a two-stage system, transcritical ones everywhere else */
 export const kindOf = (i: Inputs, k: StageKey): 'S' | 'T' => (isTwo(i) && (k === 'CM' || k === 'LT2') ? 'S' : 'T');

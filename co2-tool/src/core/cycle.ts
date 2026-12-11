@@ -199,6 +199,9 @@ export function noReceiver(i: Inputs): boolean {
 }
 /** the cycle; with compressor models the efficiency of every stage comes from its compressors at the operating
  *  point, found by a fixed point (the efficiencies change the discharge states and through them the flows) */
+/** the second MT line (own compressor): in a booster with MT evaporators, or beside the main line of a single-stage
+ *  MT plant */
+export const hasMT2 = (i: Inputs) => i.mt2Mode === 'on' && (i.sys === 's2' || i.sys === 's2p' ? !i.noMT : !!i.mainMT);
 export function solve(inp: Inputs): Result {
   // LT booster: no MT evaporators (no load, no second MT line, nothing pumped there)
   // and the LT stage discharges into the HP suction (into the parallel one the HP stage would be left without gas)
@@ -280,8 +283,9 @@ function solveCycle0(inp: Inputs): Result {
   const se2 = lt2 ? satT(inp.Te2) : se, pe2 = se2.p, pS2 = lt2 ? dts(pe2, inp.dts2) : NaN;
   const h6b = lt2 ? (inp.SH2 < 0.05 || inp.feed2 === 'pump' ? se2.hv : hpT(pe2, inp.Te2 + inp.SH2)) : NaN;
   if (lt2 && pS2 < LIMITS.pMin * 1.05) return bad('err.dplow');
-  // MT lines (two-stage): MT-1 at the HP suction (after its suction line), MT-2 on its own compressor
-  const mt2 = two && inp.mt2Mode === 'on';
+  // MT lines (two-stage): MT-1 at the HP suction (after its suction line), MT-2 on its own compressor; a single-stage MT
+  // plant can have the MT-2 line as well
+  const mt2 = hasMT2(inp);
   const injOn = two && inp.injMode === 'on', gInj = injOn ? Math.max(0, inp._inj ?? 0) : 0;
   let pMT = NaN, pmid = NaN, pLo = NaN, smt = se, pMT1 = NaN, pMT2 = NaN, pS5 = NaN;
   if (two) {
@@ -298,6 +302,14 @@ function solveCycle0(inp: Inputs): Result {
     // the liquid after IHX-1 (its pressure drop taken off) must still be above every MT evaporator inlet
     if (!(pl > Math.max(nr ? 0 : pMT1 + (inp.feedMT === 'pump' ? 0 : dp(inp.dpe)), mt2 ? pMT2 + (inp.feedMT2 === 'pump' ? 0 : dp(inp.dpe)) : 0) * 1.01)) return bad('err.mtliq');
     if (!(inp.wico > inp.wici)) return bad('err.water');
+  } else if (mt2) {
+    // single-stage MT plant with a second MT line: its own evaporation level, liquid from the receiver
+    if (nr) return bad('err.mt2nr');
+    if (!(inp.TeMT2 >= TE2_MIN && inp.TeMT2 < CRIT.T - 1)) return bad('err.temt');
+    pMT2 = satT(inp.TeMT2).p; pS5 = dts(pMT2, inp.dtsMT2);
+    if (!(pS5 > LIMITS.pMin * 1.05 && pS5 * 1.05 < pD)) return bad('err.pmid');
+    if (!(pr > pMT2 * 1.01)) return bad('err.flashmid');
+    if (!(pl > (pMT2 + (inp.feedMT2 === 'pump' ? 0 : dp(inp.dpe))) * 1.01)) return bad('err.mtliq');
   }
   // pumped lines (their circulation receivers at the evaporation pressures)
   const puRaw = [pumpLine(inp.feed === 'pump', pe, inp.pn, inp.pH, inp.pEta), pumpLine(lt2 && inp.feed2 === 'pump', pe2, inp.pn2, inp.pH2, inp.pEta2),
@@ -360,8 +372,8 @@ function solveCycle0(inp: Inputs): Result {
       me2 = lt2 ? Math.max(0, inp.Q0LT2) * 1e3 * (1 + kp[1]) / (h6b - hLy) : 0;
       me = inp.Q0 * 1e3 * (1 + kp[0]) / (h6 - (nr && !two ? hLin : hLy));
       if (!(me > 0) || !isFinite(me)) return bad('err.scale');
-      // in s1 the flash gas of all the liquid joins the LT-1 suction: cold flow per kg of the LT-1 flow
-      rc = rc0 ? 1 + x / (1 - x) * (me + me2) / me : 1;
+      // in s1 the flash gas of all the liquid (LT-2 and MT-2 lines too) joins the LT-1 suction: cold flow per kg of the LT-1 flow
+      rc = rc0 ? 1 + x / (1 - x) * (me + me2 + mMT2) / me : 1;
       h7 = rc0 ? (h6 + (rc - 1) * rec.hv) / rc : h6; T7 = Tph(pe, h7);
       mL = me + me2 + mMT1 + mMT2 + gInj;                   // all the liquid (the injection taken after the receiver)
       mLh = mL - gInj - (nr ? (two ? mMT1 : me) : 0);       // the liquid through the IHXs
@@ -616,7 +628,7 @@ function solveCycle0(inp: Inputs): Result {
     IHX3: lt2 ? T0 * (me2 * (s('b1x') - s('b6')) + mLh * (s('Ly') - s('Lx'))) : 0,
     EEV: nr && !two ? 0 : T0 * me * (s('5') - s('Ly')),
     EEV2: lt2 ? T0 * me2 * (s('b5') - s('Ly')) : 0,
-    EEVMT: two ? T0 * ((nr2 ? 0 : mMT1 * (s('m5') - s('Ly'))) + (mt2 ? mMT2 * (s('n5') - s('Ly')) : 0)) : 0,
+    EEVMT: two || mt2 ? T0 * ((!two || nr2 ? 0 : mMT1 * (s('m5') - s('Ly'))) + (mt2 ? mMT2 * (s('n5') - s('Ly')) : 0)) : 0,
     // MT-1 suction line to the HP suction
     EPR: two ? (nr2 ? T0 * mfm * (s('ms') - s('Fx')) : T0 * mMT1 * (s('ms') - s('m6'))) : 0,
     SL: T0 * mc * (s('1') - s('1x')),
@@ -640,7 +652,7 @@ function solveCycle0(inp: Inputs): Result {
     + (two ? icMw * ((hWater(inp.wico) - hWater(inp.wici)) - T0 * (sWater(inp.wico) - sWater(inp.wici))) : 0);
   const EDtot = ED_KEYS.reduce((acc, k) => acc + ED[k], 0);
   const edKeys = ED_KEYS.filter(k => {
-    if (k === 'EEVMT') return two && (!nr2 || mt2);
+    if (k === 'EEVMT') return (two && !nr2) || mt2;
     if (k === 'IC' || k === 'CM2') return two;
     if (k === 'EPR') return two && inp.dtsMT > 0;
     if (k === 'CM4' || k === 'EEV2' || k === 'SL2') return lt2;
@@ -742,7 +754,7 @@ export function pmap(inp: Inputs, by: OptBy, px: [number, number, number] = [55,
  *  difference, and the highest allowed (never above the critical pressure less a margin) */
 export function recLimits(inp: Inputs): [number, number] {
   const two = inp.sys === 's2' || inp.sys === 's2p';
-  const Ts = [inp.Te, ...(inp.lt2Mode === 'on' ? [inp.Te2] : []), ...(two ? [inp.TeMT] : []), ...(two && inp.mt2Mode === 'on' ? [inp.TeMT2] : [])];
+  const Ts = [inp.Te, ...(inp.lt2Mode === 'on' ? [inp.Te2] : []), ...(two ? [inp.TeMT] : []), ...(hasMT2(inp) ? [inp.TeMT2] : [])];
   const lo = satT(Math.max(...Ts)).p / 1e5 + inp.recDp, hi = Math.min(inp.recMax, CRIT.p / 1e5 - 3, inp.prLim ?? Infinity);
   return [lo, hi];
 }
