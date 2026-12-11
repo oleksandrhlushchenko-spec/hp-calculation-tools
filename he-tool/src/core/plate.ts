@@ -184,7 +184,7 @@ export interface PlateResult {
 }
 
 // ---------------------------------------------------------------- solver
-interface Ctx {
+export interface Ctx {
   inp: PlateInput; g: PlateGeom; a: PlateAreas; F: Fluid; S: Fluid; pB: number; mB: number; TBin: number;
   n: number; dA: number; dz: number; Rw: number; rf: number; kA: number; kB: number; TBmin: number; TBmax: number;
   bProps: (T: number) => { rho: number; mu: number; k: number; cp: number };
@@ -203,7 +203,7 @@ function hCondA(c: Ctx, x: number, G: number, s: Sat, q: number): number {
 }
 /** side-A coefficient and friction at a state; TB and Rb (1/hB + wall + fouling) give the wall temperature for
  *  condensation on the wall in the desuperheating zone (Webb: q = h_cond (Tsat − Tw) + h_vap (T − Tsat)) */
-function sideA(c: Ctx, st: FState, G: number, q: number, heating: boolean, TB: number, Rb: number): { h: number; f: number; rho: number } {
+export function sideA(c: Ctx, st: FState, G: number, q: number, heating: boolean, TB: number, Rb: number): { h: number; f: number; rho: number } {
   const g = c.g, a = c.a;
   if (st.ph === 'tp' && st.sat) {
     const s = st.sat;
@@ -451,6 +451,7 @@ export function solvePlate(inp: PlateInput): PlateResult {
     const hTarget = (pOut: number): number => {
       const t = inp.target;
       if (t.by === 'sh') { const s = F.sat(pOut); return F.hPT(pOut, s.Tv + Math.max(0.05, t.v)); }
+      if (t.by === 'x') { const s = F.sat(pOut); return s.hl + Math.min(1, Math.max(0.01, t.v)) * (s.hv - s.hl); }
       if (t.by === 'sc') { const s = F.sat(pOut); return F.hPT(pOut, s.Tl - Math.max(0.05, t.v)); }
       if (t.by === 'tout') return F.hPT(pOut, t.v + K);
       return NaN;
@@ -458,8 +459,15 @@ export function solvePlate(inp: PlateInput): PlateResult {
     // targets beyond the inlet temperature of side B cannot be reached
     {
       const t = inp.target, v = 'v' in t ? t.v : NaN, tB = inp.sec.tIn, f1 = (x: number) => x.toFixed(1);
+      if (inp.target.by === 'x' && (inp.kind !== 'evap' || !(v >= 0.01 && v <= 1))) return empty('err.xout');
+      // the outlet quality must lie above the inlet quality (the refrigerant only gains vapour)
+      if (inp.target.by === 'x') { const s0 = F.sat(F.pSat(inp.te! + K, 1)), xi = (hIn - s0.hl) / (s0.hv - s0.hl); if (v <= xi + 0.02) return empty('err.xin:' + xi.toFixed(2)); }
       if (t.by === 'sh' && inp.kind === 'evap' && inp.te! + v >= tB) return empty('err.shmax:' + f1(tB - inp.te!));
-      if (t.by === 'sc' && inp.kind === 'cond' && inp.tc! - v <= tB) return empty('err.scmax:' + f1(inp.tc! - tB));
+      if (t.by === 'sc' && inp.kind === 'cond') {
+        // the liquid leaves at the bubble point − sc (a blend's bubble point lies below tc by its glide)
+        let tb = inp.tc!; try { tb = F.sat(F.pSat(inp.tc! + K, 1)).Tl - K; } catch { /* pure */ }
+        if (tb - v <= tB) return empty('err.scmax:' + f1(tb - tB));
+      }
       if (t.by === 'tout' && inp.kind === 'evap' && v <= inp.te!) return empty('err.toutte:' + f1(inp.te!));
       if (t.by === 'tout') {
         const heat = inp.kind === 'liq' ? inp.tIn! < tB : inp.kind === 'evap';
@@ -539,6 +547,8 @@ export function solvePlate(inp: PlateInput): PlateResult {
     const bm = bProps((TBin + TBout) / 2);
     const ReB = GB * a.Dh / bm.mu;
     if (ReB < 50) warn.push('w.pl.lamB');
+    // a low outlet quality needs a large flow: the inlet saturation t rises far above the outlet one
+    if (inp.target.by === 'x' && stIn.sat && stOut.sat && stIn.sat.Tv - stOut.sat.Tv > 5) warn.push('w.xlow:' + (stIn.sat.Tv - stOut.sat.Tv).toFixed(1));
     // Yan & Lin boiling: R134a data at G 55–70 kg/(m²s), q 11–15 kW/m²; far below it Bo^0.3 collapses
     if (inp.kind === 'evap' && inp.evapCorr === 'yan' && (GA < 50 || GA > 80)) warn.push('w.pl.yanG:' + GA.toFixed(0));
     if (S.incomp && Math.min(...r.pts.map(p => p.TA)) < TBmin - 273.15) warn.push('w.pl.freezeB:' + (TBmin - 273.15 - 0.05).toFixed(1));

@@ -4,6 +4,7 @@ import { DEFAULTS, cmpOn, type Inputs, type Result, type CycleType, type CmpRow 
 import { CMP_KINDS, CMP_SRC, cmpById, cmpMakers, cmpList, cmpDefault, type Cmp, type CmpKind } from '../core/comp';
 import { FLUIDS, CLASSES, specName, specSafety, normSpec, type FluidSpec, type SafetyClass } from '../core/fluid';
 import { compute, type CalcOut } from '../core/engine';
+import { heAddr, heGo, heSave, heButtons, heNormUrl } from './he';
 import { initCP, cpReady, cpHealthy, reloadCP } from '../core/cp';
 import { candidates, evalSafe, rank, selList, selCount, selStages, tern, npOf, SEL_DESC, SEL_DEFAULT, type SelKey, type SelOpts, type SelRow, type SelSort } from '../core/select';
 import { t, ts, num, setLang, getLang, type Lang } from './i18n';
@@ -22,7 +23,9 @@ type Theme = 'auto' | 'light' | 'dark';
 interface State { inp: Inputs; mode: 'calc' | 'sel'; tab: string; lang: Lang; open: Record<string, boolean>; theme?: Theme; mix: Record<string, boolean>; sel: SelOpts; selSort: SelSort;
   cmpTy: CmpKind; cmpMk: string; cmpSort: { k: CmpKey; desc: boolean }; pipe: PipeSet;
   /** limits of the search pool: threads and memory, GB; null = automatic */
-  perf?: { cores: number | null; memGB: number | null } }
+  perf?: { cores: number | null; memGB: number | null };
+  /** address of the HE Calculation tool for "Size in HE" ('' or none = automatic) */
+  heUrl?: string }
 type CmpKey = 'mk' | 'm' | 'vol' | 'lam' | 'eta' | 'Qh' | 'W' | 'COP' | 'load';
 const KEY = 'hthptool.v1';
 const st: State = { inp: clone(DEFAULTS), mode: 'calc', tab: 'scheme', lang: 'uk', open: { 'g.cyc': true, 'g.fluid': true, 'g.src': true, 'g.sink': true, 'g.comp': true, 'g.pres': true }, mix: {}, sel: clone(SEL_DEFAULT), selSort: { k: 'COP', desc: true },
@@ -30,7 +33,7 @@ const st: State = { inp: clone(DEFAULTS), mode: 'calc', tab: 'scheme', lang: 'uk
 function clone<T>(x: T): T { return JSON.parse(JSON.stringify(x)); }
 try {
   const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
-  if (saved?.inp) { st.inp = { ...clone(DEFAULTS), ...saved.inp }; st.tab = saved.tab ?? st.tab; st.mode = saved.mode === 'sel' || saved.tab === 'sel' ? 'sel' : 'calc'; if (st.tab === 'sel') st.tab = 'scheme'; st.lang = saved.lang ?? st.lang; st.open = { ...st.open, ...(saved.open ?? {}) }; st.theme = saved.theme; st.mix = saved.mix ?? {}; st.sel = { ...st.sel, ...(saved.sel ?? {}) }; for (const k of ['fluid', 'fluidL'] as const) if (!st.inp[k]?.ids?.some(id => FLUIDS.some(f => f.id === id))) st.inp[k] = clone(DEFAULTS[k]); if (saved.selSort?.k in SEL_DESC) st.selSort = saved.selSort; if (!FLUIDS.some(f => f.id === st.sel.main && !f.nomix)) st.sel.main = 'R290'; if (CMP_KINDS.includes(saved.cmpTy)) st.cmpTy = saved.cmpTy; if (typeof saved.cmpMk === 'string') st.cmpMk = saved.cmpMk; if (saved.cmpSort?.k) st.cmpSort = saved.cmpSort; if (saved.pipe) st.pipe = { ...PIPE_DEFAULT, ...saved.pipe }; if (saved.perf) st.perf = saved.perf; }
+  if (saved?.inp) { st.inp = { ...clone(DEFAULTS), ...saved.inp }; st.tab = saved.tab ?? st.tab; st.mode = saved.mode === 'sel' || saved.tab === 'sel' ? 'sel' : 'calc'; if (st.tab === 'sel') st.tab = 'scheme'; st.lang = saved.lang ?? st.lang; st.open = { ...st.open, ...(saved.open ?? {}) }; st.theme = saved.theme; st.mix = saved.mix ?? {}; st.sel = { ...st.sel, ...(saved.sel ?? {}) }; for (const k of ['fluid', 'fluidL'] as const) if (!st.inp[k]?.ids?.some(id => FLUIDS.some(f => f.id === id))) st.inp[k] = clone(DEFAULTS[k]); if (saved.selSort?.k in SEL_DESC) st.selSort = saved.selSort; if (!FLUIDS.some(f => f.id === st.sel.main && !f.nomix)) st.sel.main = 'R290'; if (CMP_KINDS.includes(saved.cmpTy)) st.cmpTy = saved.cmpTy; if (typeof saved.cmpMk === 'string') st.cmpMk = saved.cmpMk; if (saved.cmpSort?.k) st.cmpSort = saved.cmpSort; if (saved.pipe) st.pipe = { ...PIPE_DEFAULT, ...saved.pipe }; if (saved.perf) st.perf = saved.perf; if (typeof saved.heUrl === 'string') st.heUrl = saved.heUrl; }
 } catch { /* fresh start */ }
 // the chosen model leads its kind and maker; an unknown model falls back to the default
 { const c = cmpById(st.inp.cmp) ?? cmpById(DEFAULTS.cmp); if (c) { st.inp.cmp = c.id; st.cmpTy = c.ty; if (st.cmpMk && st.cmpMk !== c.mk) st.cmpMk = c.mk; } }
@@ -476,6 +479,8 @@ function setBody(): string {
     + `<label class="srow"><span>${t('set.mem')}</span><select id="set-mem">${opt(null, `${t('set.auto')} (${num(autoMem(), 1)} ${t('u.gb')})`, m)}${mems.map(v => opt(v, `${num(v, v < 1 ? 1 : 0)} ${t('u.gb')}`, m)).join('')}</select></label>`
     + `<p class="small">${t('set.dev')}: ${hwCores()} ${t('set.lp')}, ${t('set.devmem')} ${g ? (g >= 8 ? `≥ 8 ${t('u.gb')} (${t('set.devmem8')})` : `${num(g, 1)} ${t('u.gb')}`) : t('set.nomem')}.<br>`
     + `${t('set.per')} ~${WORKER_MB} ${t('u.mb')}. ${t('set.res')}: <b id="set-n">${poolN()}</b>.</p>`
+    + `<label class="srow scol"><span>${t('set.he')}</span><input type="text" id="set-he" spellcheck="false" value="${esc(st.heUrl ?? '')}" placeholder="${esc(heAddr(''))}"></label>`
+    + `<p class="muted small">${t('set.heNote')}</p>`
     + `<div class="srow end"><button type="button" id="set-close">${t('set.close')}</button></div>`;
 }
 function setOpen(): void {
@@ -483,6 +488,7 @@ function setOpen(): void {
   if (!d) {
     d = document.createElement('dialog'); d.id = 'setdlg'; d.className = 'setdlg'; document.body.appendChild(d);
     d.addEventListener('change', e => {
+      if ((e.target as Element).id === 'set-he') { const el = e.target as HTMLInputElement; st.heUrl = heNormUrl(el.value); el.value = st.heUrl; save(); return; }
       const el = e.target as HTMLSelectElement, v = el.value === '' ? null : +el.value;
       const pf = { cores: st.perf?.cores ?? null, memGB: st.perf?.memGB ?? null };
       if (el.id === 'set-cores') pf.cores = v; else if (el.id === 'set-mem') pf.memGB = v;
@@ -862,7 +868,7 @@ function pane(): void {
     case 'scheme': h = `<div class="zwrap">${scheme(inp, r)}</div>`; break;
     case 'ph': h = perCirc(r, phPlot); break;
     case 'ts': h = perCirc(r, tsPlot); break;
-    case 'hx': h = `<div class="cards hxc ra2">` + r.hx.map(x => `<div class="card"><h3>${esc(hxName(r, x.key))} · ${kW(x.Q)} · ΔT<sub>min</sub> ${num(x.pinch, 2)} K</h3>${hxPlot(r, x)}</div>`).join('') + '</div>'; break;
+    case 'hx': h = `<div class="cards hxc ra3">` + r.hx.map((x, k) => `<div class="card"><h3>${esc(hxName(r, x.key))} · ${kW(x.Q)} · ΔT<sub>min</sub> ${num(x.pinch, 2)} K</h3>${hxPlot(r, x)}${heButtons(last!.he[k], k)}</div>`).join('') + '</div>'; break;
     case 'pres': h = presTab(r, inp); break;
     case 'ex': h = exTab(r); break;
     case 'pts': h = ptsTab(r); break;
@@ -1174,6 +1180,8 @@ function boot(): void {
     else if (b.id === 'btn-pdf') void doExport('pdf');
     else if (b.id === 'btn-xlsx') void doExport('xlsx');
     else if (b.id === 'btn-set') setOpen();
+    else if (d.he !== undefined && last) heGo(last, +d.he, hxName(last.s.r, last.s.r.hx[+d.he].key), heAddr(st.heUrl ?? ''));
+    else if (d.hej !== undefined && last) heSave(last, +d.hej, hxName(last.s.r, last.s.r.hx[+d.hej].key));
     if (b.closest('#menu')) menuOpen(false);
   });
   // the drawer closes with its backdrop or Escape; the folded menu with a tap elsewhere

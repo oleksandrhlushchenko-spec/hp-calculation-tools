@@ -600,14 +600,22 @@ export function solveShell(inp: ShellInput): ShellResult {
     const hTarget = (pOut: number): number => {
       const t = inp.target;
       if (t.by === 'sh') { const s = F.sat(pOut); return F.hPT(pOut, s.Tv + Math.max(0.05, t.v)); }
+      if (t.by === 'x') { const s = F.sat(pOut); return s.hl + Math.min(1, Math.max(0.01, t.v)) * (s.hv - s.hl); }
       if (t.by === 'sc') { const s = F.sat(pOut); return F.hPT(pOut, s.Tl - Math.max(0.05, t.v)); }
       if (t.by === 'tout') return F.hPT(pOut, t.v + K);
       return NaN;
     };
     {
       const t = inp.target, v = 'v' in t ? t.v : NaN, tB = inp.sec.tIn, f1 = (x: number) => x.toFixed(1);
+      if (inp.target.by === 'x' && (inp.kind !== 'evap' || !(v >= 0.01 && v <= 1))) return empty('err.xout');
+      // the outlet quality must lie above the inlet quality (the refrigerant only gains vapour)
+      if (inp.target.by === 'x') { const s0 = F.sat(F.pSat(inp.te! + K, 1)), xi = (hIn - s0.hl) / (s0.hv - s0.hl); if (v <= xi + 0.02) return empty('err.xin:' + xi.toFixed(2)); }
       if (t.by === 'sh' && inp.kind === 'evap' && inp.te! + v >= tB) return empty('err.shmax:' + f1(tB - inp.te!));
-      if (t.by === 'sc' && inp.kind === 'cond' && inp.tc! - v <= tB) return empty('err.scmax:' + f1(inp.tc! - tB));
+      if (t.by === 'sc' && inp.kind === 'cond') {
+        // the liquid leaves at the bubble point − sc (a blend's bubble point lies below tc by its glide)
+        let tb = inp.tc!; try { tb = F.sat(F.pSat(inp.tc! + K, 1)).Tl - K; } catch { /* pure */ }
+        if (tb - v <= tB) return empty('err.scmax:' + f1(tb - tB));
+      }
       if (t.by === 'tout' && inp.kind === 'evap' && v <= inp.te!) return empty('err.toutte:' + f1(inp.te!));
       if (t.by === 'tout') {
         const heat = inp.kind === 'liq' ? inp.tIn! < tB : inp.kind === 'evap';
@@ -722,10 +730,12 @@ export function solveShell(inp: ShellInput): ShellResult {
     if (fin.res >= 0.02) warn.push('w.st.conv');
     if (inp.target.by !== 'm') {
       // the outlet must meet the target: a flow search that ended away from it is a failure, not an answer
-      const tgt = inp.target, dev = tgt.by === 'sh' ? sh - tgt.v : tgt.by === 'sc' ? sc - tgt.v : stOut.T - K - tgt.v;
-      if (!(Math.abs(dev) <= Math.max(0.3, 0.05 * Math.abs(tgt.v)))) return empty('err.target');
+      const tgt = inp.target, dev = tgt.by === 'sh' ? sh - tgt.v : tgt.by === 'sc' ? sc - tgt.v : tgt.by === 'x' ? stOut.x - tgt.v : stOut.T - K - tgt.v;
+      if (!(Math.abs(dev) <= (tgt.by === 'x' ? 0.02 : Math.max(0.3, 0.05 * Math.abs(tgt.v))))) return empty('err.target');
     }
     if (c.frozeA) warn.push('w.st.freezeA:' + tAmin.toFixed(1));
+    // a low outlet quality needs a large flow: the inlet saturation t rises far above the outlet one
+    if (inp.target.by === 'x' && stIn.sat && stOut.sat && stIn.sat.Tv - stOut.sat.Tv > 5) warn.push('w.xlow:' + (stIn.sat.Tv - stOut.sat.Tv).toFixed(1));
     if (c.nb.hit) warn.push('w.nbfloor');
     if (g.inner === 'microfin' && g.mf) {
       const mf = g.mf;

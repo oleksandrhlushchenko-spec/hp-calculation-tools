@@ -483,7 +483,14 @@ table.sel td.why { font-size: 12px; color: var(--muted); white-space: normal; mi
 /* the cards of one row share the height of each part (a title of one or two lines), so their plots line up */
 .cards.ra2 .card { display: grid; grid-template-rows: subgrid; grid-row: span 2; row-gap: 2px; }
 .cards.ra5 .card { display: grid; grid-template-rows: subgrid; grid-row: span 5; row-gap: 2px; }
-.cards.ra2 .card > h3, .cards.ra5 .card > h3 { align-self: start; }
+.cards.ra3 .card { display: grid; grid-template-rows: subgrid; grid-row: span 3; row-gap: 2px; }
+.cards.ra2 .card > h3, .cards.ra3 .card > h3, .cards.ra5 .card > h3 { align-self: start; }
+.heact { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; align-self: start; }
+.heact button { padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); color: var(--ink); font-size: 13px; }
+.heact button.hego { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.heact button:disabled { opacity: .5; cursor: not-allowed; }
+.setdlg .srow.scol { flex-direction: column; align-items: stretch; gap: 4px; }
+.setdlg input[type=text] { padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); color: var(--ink); font: inherit; font-size: 13px; }
 /* a plot opens enlarged in a window on a click */
 .pane svg.plot { cursor: zoom-in; }
 .plotdlg { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); padding: 10px 14px 14px; width: min(1100px, 96vw); max-width: 96vw; max-height: 96vh; box-shadow: 0 10px 40px rgba(0,0,0,.25); }

@@ -10,26 +10,35 @@ import { esc } from './plot';
 import { coilSvg, profilePlots } from './draw';
 import { info } from './info';
 import { solvePlate, type PlateInput, type PlateResult } from '../core/plate';
+import { solveCascade, type CascInput, type CascResult, type CascSide } from '../core/cascade';
+import { cascTable, cascProfiles, cascMeth, cascCsv } from './cascUi';
 import { plateSvg, plateTable, plateProfiles, plateGeo, plateMeth, plateCsv } from './plateUi';
 import { solveShell, type ShellInput, type ShellResult } from '../core/shell';
 import type { Layout } from '../core/shellGeom';
 import { shellSvg, shellTable, shellProfiles, shellGeo, shellMeth, shellCsv } from './shellUi';
+import { solveFrost, type FrostInput, type FrostResult } from '../core/frost';
+import { frostPane, frostCsv } from './frostUi';
+import { solveDryer, type DryerInput, type DryerResult } from '../core/dryer';
+import { dryScheme, dryCsv } from './dryUi';
+import { solveSub, type SubResult } from '../core/subcool';
+import { subTable, subCsv, mergeTxt } from './subUi';
+import { packetFromHash, parsePacket, dutySet, dutyHtml, type HePacket, type ResCmp } from './hthp';
 
 declare const __APP_VERSION__: string;
 type Theme = 'auto' | 'light' | 'dark';
-type Tgt = 'm' | 'sh' | 'sc' | 'tout';
-type Hx = 'air' | 'plate' | 'shell';
+type Tgt = 'm' | 'sh' | 'sc' | 'tout' | 'x';
+type Hx = 'air' | 'plate' | 'shell' | 'dry';
 export interface Inputs {
-  kind: Kind; fluid: string; glyc: number;
+  kind: UKind; fluid: string; glyc: number;
   /** own mixture (fluid = 'mix'): up to three components (CoolProp names, '' unused) and their mass shares, % */
   mixC: string[]; mixW: number[];
   /** values of the duty-specific inputs per duty (restored on a switch of duty) */
-  byKind?: Partial<Record<Kind, Pick<Inputs, 'fluid' | 'glyc' | 'tIn' | 'tOut' | 'pIn' | 'tgt' | 'mKgH' | 'sT'>>>;
+  byKind?: Partial<Record<UKind, Pick<Inputs, 'fluid' | 'glyc' | 'tIn' | 'tOut' | 'pIn' | 'tgt' | 'mKgH' | 'sT' | 'tc' | 'sc'>>>;
   te: number; inMode: 'tliq' | 'x'; tLiq: number; xIn: number; tc: number; tIn: number; pIn: number;
-  tgt: Tgt; sh: number; sc: number; tOut: number; mKgH: number;
+  tgt: Tgt; sh: number; sc: number; tOut: number; mKgH: number; xOut: number;
   airT: number; airRH: number; airV: number; pAtm: number;
   preset: string; Do: number; tw: number; Pt: number; Pl: number; Nt: number; Nr: number; L: number; Fp: number; tf: number;
-  fin: FinType; Lp: number; Lh: number; Pd: number; Xf: number; finMat: 'al' | 'cu'; tubeMat: 'cu' | 'al' | 'ss'; Nc: number; arr: 'counter' | 'parallel';
+  fin: FinType; Lp: number; Lh: number; Pd: number; Xf: number; finMat: 'al' | 'cu'; tubeMat: 'cu' | 'al' | 'ss'; Nc: number; arr: 'counter' | 'parallel'; circ: 'rows' | 'weave'; weaveN: number;
   nseg: number; evapCorr: 'shah' | 'gw'; condCorr: 'cav' | 'shah'; kAir: number; kRef: number;
   hx: Hx;
   sFluid: string; sGlyc: number; sT: number; sV: number; sP: number;
@@ -41,14 +50,31 @@ export interface Inputs {
   stBc: number; stLbc: number; stLbb: number; stNss: number; stMat: 'cu' | 'cuni' | 'ss' | 'cs'; stIn: 'smooth' | 'microfin'; stE: number; stNf: number; stApex: number;
   stOut: 'smooth' | 'lowfin'; stFpi: number; stFh: number; stFt: number; stPlace: 'tube' | 'shell'; stArr: 'counter' | 'parallel';
   stSeg: number; stRfi: number; stRfo: number; stKT: number; stKS: number;
+  /** frost: longest time (h), step (min), fan static pressure at zero flow (Pa, 0 = flow held), defrost at the duty
+   *  share (%) or the blocked share of the fin gap (%), frost density (kg/m³, 0 = Hayashi) */
+  frH: number; frDt: number; frFan: number; frQ: number; frBlk: number; frRho: number;
+  /** defrost: method, end t (°C), time (min), efficiency (%), heaters (count, length mm, sheath Ø mm), glycol circuit
+   *  (liquid, %, inlet t, tubes, circuits) */
+  dfM: 'el' | 'gly'; dfTEnd: number; dfMin: number; dfEta: number; dfNh: number; dfLh: number; dfDh: number;
+  dfGly: string; dfGlyc: number; dfGT: number; dfGN: number; dfGC: number;
+  /** air dryer: refrigerant circuit or water coils; second coil rows, circuits, fin pitch (mm); compressor efficiency
+   *  (%), share of the condensing heat in the air coil (%); cooler liquid (%, inlet t, kg/h); heater liquid (%, inlet t,
+   *  by flow or by air outlet t, kg/h, °C) */
+  subOn: 'off' | 'on'; subN1: number; subK: number;
+  rvOn: 'off' | 'on'; rvTe: number; rvSH: number; rvTLiq: number; rvTc: number; rvSC: number; rvTIn: number; rvAirTe: number; rvRHe: number; rvAirTc: number; rvRHc: number; rvSTe: number; rvSTc: number;
+  dyMode: 'ref' | 'water'; dyHx: 'cond' | 'gc'; dyPgc: number; dyTgIn: number; dyNr2: number; dyNc2: number; dyFp2: number; dyEta: number; dyPhi: number;
+  dyCF: string; dyCGlyc: number; dyCT: number; dyCM: number;
+  dyHF: string; dyHGlyc: number; dyHT: number; dyHBy: 'm' | 'air'; dyHM: number; dyHTa: number;
+  /** the reversed duty of a coil (its circuit run backwards) */ revO?: boolean;
+  /** plate cascade, side B (high stage, evaporating) */ csFluid: string; csTe: number; csTLiq: number; csSH: number;
 }
 export const DEFAULTS: Inputs = {
   kind: 'evap', fluid: 'Propane', glyc: 30, mixC: ['Propane', 'IsoButane', ''], mixW: [50, 50, 0],
   te: 5, inMode: 'tliq', tLiq: 40, xIn: 0.25, tc: 45, tIn: 75, pIn: 90,
-  tgt: 'sh', sh: 5, sc: 3, tOut: 35, mKgH: 200,
+  tgt: 'sh', sh: 5, sc: 3, tOut: 35, mKgH: 200, xOut: 0.9,
   airT: 27, airRH: 50, airV: 4000, pAtm: 101.325,
   preset: '38', Do: 9.52, tw: 0.35, Pt: 25.4, Pl: 22, Nt: 24, Nr: 4, L: 1000, Fp: 2.1, tf: 0.12,
-  fin: 'louver', Lp: 2.4, Lh: 1.4, Pd: 1.08, Xf: 4.58, finMat: 'al', tubeMat: 'cu', Nc: 8, arr: 'counter',
+  fin: 'louver', Lp: 2.4, Lh: 1.4, Pd: 1.08, Xf: 4.58, finMat: 'al', tubeMat: 'cu', Nc: 8, arr: 'counter', circ: 'rows', weaveN: 2,
   nseg: 6, evapCorr: 'shah', condCorr: 'cav', kAir: 1, kRef: 1,
   hx: 'air',
   sFluid: 'Water', sGlyc: 30, sT: 12, sV: 1.71, sP: 3,
@@ -57,7 +83,17 @@ export const DEFAULTS: Inputs = {
   stPre: 'dx160', stDs: 160, stL: 1843, stNt: 72, stNp: 2, stDo: 9.52, stTw: 0.35, stPt: 14.3, stLay: '30', stBc: 25, stLbc: 71, stLbb: 0, stNss: 0, stMat: 'cu',
   stIn: 'microfin', stE: 0.2, stNf: 60, stApex: 40, stOut: 'smooth', stFpi: 26, stFh: 1.0, stFt: 0.3, stPlace: 'tube', stArr: 'counter',
   stSeg: 0, stRfi: 0, stRfo: 0, stKT: 1, stKS: 1,
+  frH: 12, frDt: 15, frFan: 0, frQ: 75, frBlk: 50, frRho: 0,
+  dfM: 'el', dfTEnd: 10, dfMin: 20, dfEta: 45, dfNh: 8, dfLh: 2000, dfDh: 8.5, dfGly: 'MPG', dfGlyc: 35, dfGT: 25, dfGN: 8, dfGC: 2,
+  subOn: 'off', subN1: 8, subK: 2,
+  rvOn: 'off', rvTe: 5, rvSH: 5, rvTLiq: 40, rvTc: 45, rvSC: 3, rvTIn: 75, rvAirTe: 27, rvRHe: 50, rvAirTc: 35, rvRHc: 40, rvSTe: 12, rvSTc: 30,
+  dyMode: 'ref', dyHx: 'cond', dyPgc: 100, dyTgIn: 95, dyNr2: 3, dyNc2: 4, dyFp2: 2.1, dyEta: 65, dyPhi: 100,
+  dyCF: 'Water', dyCGlyc: 30, dyCT: 7, dyCM: 2500, dyHF: 'Water', dyHGlyc: 30, dyHT: 45, dyHBy: 'air', dyHM: 300, dyHTa: 25,
+  csFluid: 'Propane', csTe: -10, csTLiq: 35, csSH: 5,
 };
+/** defrost efficiencies by method (NREL review, Lu, Huang & Woods 2024: electric 44–45 %, warm brine 16–45 %) */
+const DF_ETA: Record<string, number> = { el: 45, gly: 30 };
+const C_MAT: Record<string, number> = { al: 900, cu: 385, ss: 500 };
 /** typical shell-and-tube units (generic, sizes of common catalogue units; tube count fits the shell) */
 interface StPre { name: string; Ds: number; L: number; Nt: number; Np: number; Do: number; tw: number; Pt: number; lay: string; Bc: number; Lbc: number;
   inner: 'smooth' | 'microfin'; outer: 'smooth' | 'lowfin'; place?: 'tube' | 'shell' }
@@ -88,6 +124,7 @@ const PRESETS: Record<string, { name: string; Do: number; tw: number; Pt: number
 const REFRIGERANTS: [string, string][] = [
   ['Propane', 'R290'], ['Propylene', 'R1270'], ['IsoButane', 'R600a'], ['n-Butane', 'R600'], ['n-Pentane', 'R601'], ['Isopentane', 'R601a'], ['CarbonDioxide', 'R744'], ['Ammonia', 'R717'],
   ['R32', 'R32'], ['R134a', 'R134a'], ['R152A', 'R152a'], ['R1234yf', 'R1234yf'], ['R1234ze(E)', 'R1234ze(E)'], ['R22', 'R22'],
+  ['R245fa', 'R245fa'], ['R1233zd(E)', 'R1233zd(E)'],
 ];
 /** ready blends as real mixtures of their components (mass %, ASHRAE 34 compositions); CoolProp mixes them with its
  *  interaction parameters, so the glide is that of the blend (not a pseudo-pure fluid) */
@@ -109,7 +146,7 @@ const BLENDS: { id: string; c: string[]; w: number[] }[] = [
 const MIXC: [string, string][] = [
   ['Propane', 'R290'], ['Propylene', 'R1270'], ['Ethane', 'R170'], ['IsoButane', 'R600a'], ['n-Butane', 'R600'], ['n-Pentane', 'R601'], ['Isopentane', 'R601a'],
   ['DimethylEther', 'RE170'], ['CarbonDioxide', 'R744'], ['R32', 'R32'], ['R125', 'R125'], ['R134a', 'R134a'], ['R143a', 'R143a'], ['R152A', 'R152a'],
-  ['R1234yf', 'R1234yf'], ['R1234ze(E)', 'R1234ze(E)'],
+  ['R1234yf', 'R1234yf'], ['R1234ze(E)', 'R1234ze(E)'], ['R245fa', 'R245fa'], ['R1233zd(E)', 'R1233zd(E)'],
 ];
 const mixName = (c: string[], w: number[]) => {
   const k = c.map((x, n) => [x, w[n]] as const).filter(([x, v]) => x && v > 0);
@@ -154,18 +191,21 @@ const liqSpec = (v: string, pct: number) => { const l = liqOf(v); return v === '
 function liqOptions(sel: string): string {
   return LIQ_GRP.map((g, k) => `<optgroup label="${esc(t(g))}">` + LIQ.filter(l => l.grp === k).map(l => `<option value="${l.v}"${l.v === sel ? ' selected' : ''}>${esc(l.l)}</option>`).join('') + '</optgroup>').join('');
 }
-const KINDS: Kind[] = ['evap', 'cond', 'gc', 'liq'];
-const TGTS: Record<Kind, Tgt[]> = { evap: ['sh', 'm'], cond: ['sc', 'm'], gc: ['tout', 'm'], liq: ['m', 'tout'] };
+/** page duties: the core kinds and the plate cascade (low stage condensing / high stage evaporating) */
+type UKind = Kind | 'casc';
+const KINDS: UKind[] = ['evap', 'cond', 'gc', 'liq', 'casc'];
+const TGTS: Record<UKind, Tgt[]> = { evap: ['sh', 'x', 'm'], cond: ['sc', 'm'], gc: ['tout', 'm'], liq: ['m', 'tout'], casc: ['sc'] };
 const K_MAT: Record<string, number> = { al: 210, cu: 390, ss: 16 };
 const RHO_MAT: Record<string, number> = { al: 2700, cu: 8930, ss: 7900 };
 
-interface State { inp: Inputs; tab: string; lang: Lang; open: Record<string, boolean>; theme?: Theme }
+interface State { inp: Inputs; tab: string; lang: Lang; open: Record<string, boolean>; theme?: Theme;
+  /** a duty from the HTHP Calculation tool and the notes on how it was taken */ duty?: HePacket; dutyN?: string[] }
 const KEY = 'aircoil.v1';
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
-const st: State = { inp: clone(DEFAULTS), tab: 'scheme', lang: 'uk', open: { 'g.kind': true, 'g.fluid': true, 'g.side': true, 'g.air': true, 'g.geom': true, 'g.calc': false, 'g.sec': true, 'g.shell': true } };
+const st: State = { inp: clone(DEFAULTS), tab: 'scheme', lang: 'uk', open: { 'g.kind': true, 'g.fluid': true, 'g.side': true, 'g.air': true, 'g.geom': true, 'g.calc': false, 'g.sec': true, 'g.shell': true, 'g.casc': true } };
 try {
   const saved = typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem(KEY) || 'null') : null;
-  if (saved?.inp) { st.inp = { ...clone(DEFAULTS), ...saved.inp }; st.tab = saved.tab ?? st.tab; st.lang = saved.lang ?? st.lang; st.open = { ...st.open, ...(saved.open ?? {}) }; st.theme = saved.theme; }
+  if (saved?.inp) { st.inp = { ...clone(DEFAULTS), ...saved.inp }; st.tab = saved.tab ?? st.tab; st.lang = saved.lang ?? st.lang; if (!tabsOf(st.inp).includes(st.tab)) st.tab = 'scheme'; st.open = { ...st.open, ...(saved.open ?? {}) }; st.theme = saved.theme; if (saved.duty?.duty) { st.duty = saved.duty; st.dutyN = saved.dutyN ?? []; } }
 } catch { /* fresh start */ }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* ignore */ } };
 
@@ -173,13 +213,13 @@ const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catc
 export function toCore(i: Inputs): CoilInput {
   const liq = i.kind === 'liq';
   const fluid = liq ? liqSpec(i.fluid, i.glyc) : refSpec(i);
-  const target = i.tgt === 'm' ? { by: 'm' as const } : i.tgt === 'sh' ? { by: 'sh' as const, v: i.sh } : i.tgt === 'sc' ? { by: 'sc' as const, v: i.sc } : { by: 'tout' as const, v: i.tOut };
+  const target = i.tgt === 'm' ? { by: 'm' as const } : i.tgt === 'sh' ? { by: 'sh' as const, v: i.sh } : i.tgt === 'x' ? { by: 'x' as const, v: i.xOut } : i.tgt === 'sc' ? { by: 'sc' as const, v: i.sc } : { by: 'tout' as const, v: i.tOut };
   return {
     geom: { Do: i.Do / 1e3, tw: i.tw / 1e3, Pt: i.Pt / 1e3, Pl: i.Pl / 1e3, Nt: i.Nt, Nr: i.Nr, L: i.L / 1e3, Fp: i.Fp / 1e3, tf: i.tf / 1e3, fin: i.fin,
       Lp: i.Lp / 1e3, Lh: i.Lh / 1e3, Pd: i.Pd / 1e3, Xf: i.Xf / 1e3, kFin: K_MAT[i.finMat], kTube: K_MAT[i.tubeMat], rhoFin: RHO_MAT[i.finMat], rhoTube: RHO_MAT[i.tubeMat], Nc: i.Nc },
     air: { t: i.airT, rh: i.airRH / 100, V: i.airV, p: i.pAtm * 1e3 },
-    fluid, kind: i.kind, te: i.te, tLiq: i.inMode === 'tliq' ? i.tLiq : undefined, xIn: i.xIn, tc: i.tc, tIn: i.tIn, pIn: i.pIn * 1e5,
-    m: i.mKgH / 3600, target, arrangement: i.arr, nseg: i.nseg, evapCorr: i.evapCorr, condCorr: i.condCorr, kAir: i.kAir, kRef: i.kRef,
+    fluid, kind: i.kind === 'casc' ? 'cond' : i.kind, te: i.te, tLiq: i.inMode === 'tliq' ? i.tLiq : undefined, xIn: i.xIn, tc: i.tc, tIn: i.tIn, pIn: i.pIn * 1e5,
+    m: i.mKgH / 3600, target, arrangement: i.arr, revOrder: i.revO, weave: i.circ === 'weave' ? i.weaveN : 0, nseg: i.nseg, evapCorr: i.evapCorr, condCorr: i.condCorr, kAir: i.kAir, kRef: i.kRef,
   };
 }
 
@@ -195,6 +235,12 @@ export function toPlate(i: Inputs): PlateInput {
   };
 }
 
+/** inputs of the plate cascade: side A = the page refrigerant (low stage, condensing), side B = csFluid (high stage) */
+export function toCascade(i: Inputs): CascInput {
+  const pg = toPlate(i).geom;
+  return { geom: pg, fluidA: refSpec(i), tc: i.tc, tIn: i.tIn, sc: i.sc, fluidB: refSpec({ ...i, fluid: i.csFluid }), te: i.csTe, tLiq: i.csTLiq, sh: i.csSH,
+    nseg: i.plSeg, rf: i.plRf / 1e3, kA: i.plKA, kB: i.plKB, condCorr: i.plCond };
+}
 /** inputs of the shell-and-tube model from the page inputs; a DX evaporator and a gas cooler have side A in the tubes */
 export function toShell(i: Inputs): ShellInput {
   const c = toCore(i);
@@ -210,33 +256,79 @@ export function toShell(i: Inputs): ShellInput {
   };
 }
 
+/** inputs of the frost and defrost calculation (air coil: evaporator or liquid cooler) */
+export function toFrost(i: Inputs): FrostInput {
+  const c = toCore(i);
+  return {
+    coil: c, hours: i.frH, dtMin: i.frDt, fanP0: i.frFan, stopQ: i.frQ / 100, stopBlock: i.frBlk / 100, rhoF: i.frRho,
+    def: { method: i.dfM, tEnd: i.dfTEnd, tMin: i.dfMin, eta: i.dfEta / 100, cFin: C_MAT[i.finMat], cTube: C_MAT[i.tubeMat],
+      nHeat: Math.round(i.dfNh), lHeat: i.dfLh / 1e3, dHeat: i.dfDh / 1e3,
+      gly: { fluid: liqSpec(i.dfGly, i.dfGlyc), tIn: i.dfGT, nTubes: Math.round(i.dfGN), nCirc: Math.round(i.dfGC), Di: (i.Do - 2 * i.tw) / 1e3, L: i.L / 1e3, p: 3e5 } },
+  };
+}
+/** inputs of the air dryer: coil 1 has the page geometry, coil 2 the same face and tubes with its own rows,
+ *  circuits and fin pitch */
+export function toDryer(i: Inputs): DryerInput {
+  const c = toCore(i), g1 = c.geom, g2 = { ...g1, Nr: Math.round(i.dyNr2), Nc: Math.round(i.dyNc2), Fp: i.dyFp2 / 1e3 };
+  const ref = REFRIGERANTS.some(r => r[0] === i.fluid) || BLENDS.some(b => b.id === i.fluid) || i.fluid === 'mix' ? refSpec(i) : { name: 'Propane' };
+  return {
+    mode: i.dyMode, air: c.air, g1, g2, arrangement: i.arr, nseg: i.nseg, kAir: i.kAir, kRef: i.kRef, evapCorr: i.evapCorr, condCorr: i.condCorr,
+    ref: { fluid: ref, te: i.te, sh: i.sh, sc: i.sc, eta: i.dyEta / 100, phi: i.dyPhi / 100, hx: i.dyHx, pgc: i.dyPgc * 1e5, tgIn: i.dyTgIn },
+    water: { cool: { fluid: liqSpec(i.dyCF, i.dyCGlyc), pIn: 3e5, tIn: i.dyCT, m: i.dyCM / 3600 },
+      heat: { fluid: liqSpec(i.dyHF, i.dyHGlyc), pIn: 3e5, tIn: i.dyHT, by: i.dyHBy, m: i.dyHM / 3600, tAir: i.dyHTa } },
+  };
+}
+const frostOn = (i: Inputs) => i.hx === 'air' && (i.kind === 'evap' || i.kind === 'liq');
+
 // ---------------------------------------------------------------- inputs
 interface Field { k: keyof Inputs; label: string; min: number; max: number; step: number; unit: string; dec: number; when?: (i: Inputs) => boolean }
 interface Seg { key: keyof Inputs; opts: [string, string][]; label?: string; when?: (i: Inputs) => boolean }
-interface Group { g: string; items: (Field | Seg | 'fluid' | 'preset' | 'sfluid' | 'plpre' | 'stpre')[]; hx?: Hx[] }
-const isK = (...k: Kind[]) => (i: Inputs) => k.includes(i.kind);
+interface Group { g: string; items: (Field | Seg | 'fluid' | 'preset' | 'sfluid' | 'plpre' | 'stpre' | 'gfluid' | 'cfluid' | 'hfluid' | 'bfluid')[]; hx?: Hx[]; when?: (i: Inputs) => boolean }
+const isK = (...k: UKind[]) => (i: Inputs) => k.includes(i.kind);
 const isSeg = (x: Field | Seg | string): x is Seg => typeof x === 'object' && 'opts' in x;
 const GROUPS: Group[] = [
-  { g: 'g.fluid', items: ['fluid', { k: 'glyc', label: 'f.glyc', min: 1, max: 60, step: 1, unit: '%', dec: 0, when: i => i.kind === 'liq' && !!liqOf(i.fluid)?.frac }] },
-  { g: 'g.side', items: [
-    { k: 'te', label: 'f.te', min: -50, max: 60, step: 0.5, unit: '°C', dec: 1, when: isK('evap') },
+  { g: 'g.dry', hx: ['dry'], items: [
+    { key: 'dyMode', opts: [['ref', 'dy.ref'], ['water', 'dy.wat']], label: 'f.dyMode' },
+    { k: 'te', label: 'f.te', min: -50, max: 60, step: 0.5, unit: '°C', dec: 1, when: i => i.dyMode === 'ref' },
+    { k: 'sh', label: 'f.sh', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => i.dyMode === 'ref' },
+    { key: 'dyHx', opts: [['cond', 'dy.cond'], ['gc', 'dy.gc']], label: 'f.dyHx', when: i => i.dyMode === 'ref' },
+    { k: 'sc', label: 'f.sc', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => i.dyMode === 'ref' && i.dyHx !== 'gc' },
+    { k: 'dyPgc', label: 'f.dyPgc', min: 5, max: 200, step: 0.5, unit: 'u.bar', dec: 1, when: i => i.dyMode === 'ref' && i.dyHx === 'gc' },
+    { k: 'dyTgIn', label: 'f.dyTgIn', min: 0, max: 200, step: 0.5, unit: '°C', dec: 1, when: i => i.dyMode === 'ref' && i.dyHx === 'gc' },
+    { k: 'dyEta', label: 'f.dyEta', min: 20, max: 100, step: 1, unit: '%', dec: 0, when: i => i.dyMode === 'ref' && i.dyHx !== 'gc' },
+    { k: 'dyPhi', label: 'f.dyPhi', min: 5, max: 100, step: 1, unit: '%', dec: 0, when: i => i.dyMode === 'ref' },
+    'cfluid',
+    { k: 'dyCGlyc', label: 'f.glyc', min: 1, max: 60, step: 1, unit: '%', dec: 0, when: i => i.dyMode === 'water' && !!liqOf(i.dyCF)?.frac },
+    { k: 'dyCT', label: 'f.dyCT', min: -30, max: 30, step: 0.5, unit: '°C', dec: 1, when: i => i.dyMode === 'water' },
+    { k: 'dyCM', label: 'f.dyCM', min: 1, max: 1e6, step: 10, unit: 'u.kgh', dec: 0, when: i => i.dyMode === 'water' },
+    'hfluid',
+    { k: 'dyHGlyc', label: 'f.glyc', min: 1, max: 60, step: 1, unit: '%', dec: 0, when: i => i.dyMode === 'water' && !!liqOf(i.dyHF)?.frac },
+    { k: 'dyHT', label: 'f.dyHT', min: 5, max: 120, step: 0.5, unit: '°C', dec: 1, when: i => i.dyMode === 'water' },
+    { key: 'dyHBy', opts: [['air', 'dy.byAir'], ['m', 'dy.byM']], label: 'f.dyHBy', when: i => i.dyMode === 'water' },
+    { k: 'dyHTa', label: 'f.dyHTa', min: -10, max: 100, step: 0.5, unit: '°C', dec: 1, when: i => i.dyMode === 'water' && i.dyHBy === 'air' },
+    { k: 'dyHM', label: 'f.dyHM', min: 1, max: 1e6, step: 10, unit: 'u.kgh', dec: 0, when: i => i.dyMode === 'water' && i.dyHBy === 'm' },
+  ] },
+  { g: 'g.fluid', when: i => i.hx !== 'dry' || i.dyMode === 'ref', items: ['fluid', { k: 'glyc', label: 'f.glyc', min: 1, max: 60, step: 1, unit: '%', dec: 0, when: i => i.kind === 'liq' && !!liqOf(i.fluid)?.frac }] },
+  { g: 'g.side', hx: ['air', 'plate', 'shell'], items: [
+    { k: 'te', label: 'f.te', min: -50, max: 100, step: 0.5, unit: '°C', dec: 1, when: isK('evap') },
     { key: 'inMode', opts: [['tliq', 'x.tliq'], ['x', 'x.x']], label: 'x.inl', when: isK('evap') },
-    { k: 'tLiq', label: 'f.tLiq', min: -40, max: 90, step: 0.5, unit: '°C', dec: 1, when: i => i.kind === 'evap' && i.inMode === 'tliq' },
+    { k: 'tLiq', label: 'f.tLiq', min: -40, max: 150, step: 0.5, unit: '°C', dec: 1, when: i => i.kind === 'evap' && i.inMode === 'tliq' },
     { k: 'xIn', label: 'f.xIn', min: 0, max: 0.95, step: 0.01, unit: '', dec: 2, when: i => i.kind === 'evap' && i.inMode === 'x' },
-    { k: 'tc', label: 'f.tc', min: -10, max: 90, step: 0.5, unit: '°C', dec: 1, when: isK('cond') },
+    { k: 'tc', label: 'f.tc', min: -60, max: 160, step: 0.5, unit: '°C', dec: 1, when: isK('cond', 'casc') },
     { k: 'pIn', label: 'f.pIn', min: 1, max: 160, step: 0.5, unit: 'u.bar', dec: 1, when: isK('gc', 'liq') },
-    { k: 'tIn', label: 'f.tIn', min: -40, max: 200, step: 0.5, unit: '°C', dec: 1, when: isK('cond', 'gc', 'liq') },
-    { key: 'tgt', opts: [], label: 'x.tgt' },
+    { k: 'tIn', label: 'f.tIn', min: -40, max: 260, step: 0.5, unit: '°C', dec: 1, when: isK('cond', 'gc', 'liq', 'casc') },
+    { key: 'tgt', opts: [], label: 'x.tgt', when: i => i.kind !== 'casc' },
     { k: 'sh', label: 'f.sh', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => i.tgt === 'sh' },
     { k: 'sc', label: 'f.sc', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => i.tgt === 'sc' },
-    { k: 'tOut', label: 'f.tOut', min: -40, max: 200, step: 0.5, unit: '°C', dec: 1, when: i => i.tgt === 'tout' },
+    { k: 'xOut', label: 'f.xOut', min: 0.05, max: 1, step: 0.01, unit: '', dec: 2, when: i => i.tgt === 'x' },
+    { k: 'tOut', label: 'f.tOut', min: -40, max: 260, step: 0.5, unit: '°C', dec: 1, when: i => i.tgt === 'tout' },
     { k: 'mKgH', label: 'f.m', min: 0.1, max: 1e6, step: 1, unit: 'u.kgh', dec: 1, when: i => i.tgt === 'm' },
   ] },
-  { g: 'g.air', hx: ['air'], items: [
-    { k: 'airT', label: 'f.airT', min: -40, max: 80, step: 0.5, unit: '°C', dec: 1 }, { k: 'airRH', label: 'f.airRH', min: 0, max: 100, step: 1, unit: '%', dec: 0 },
+  { g: 'g.air', hx: ['air', 'dry'], items: [
+    { k: 'airT', label: 'f.airT', min: -40, max: 150, step: 0.5, unit: '°C', dec: 1 }, { k: 'airRH', label: 'f.airRH', min: 0, max: 100, step: 1, unit: '%', dec: 0 },
     { k: 'airV', label: 'f.airV', min: 10, max: 1e6, step: 10, unit: 'u.m3h', dec: 0 }, { k: 'pAtm', label: 'f.pAtm', min: 50, max: 110, step: 0.1, unit: 'u.kPa', dec: 2 },
   ] },
-  { g: 'g.geom', hx: ['air'], items: ['preset',
+  { g: 'g.geom', hx: ['air', 'dry'], items: ['preset',
     { k: 'Do', label: 'f.Do', min: 3, max: 30, step: 0.01, unit: 'u.mm', dec: 2 }, { k: 'tw', label: 'f.tw', min: 0.1, max: 3, step: 0.01, unit: 'u.mm', dec: 2 },
     { k: 'Pt', label: 'f.Pt', min: 5, max: 80, step: 0.05, unit: 'u.mm', dec: 2 }, { k: 'Pl', label: 'f.Pl', min: 5, max: 80, step: 0.05, unit: 'u.mm', dec: 2 },
     { k: 'Nt', label: 'f.Nt', min: 1, max: 200, step: 1, unit: 'u.pcs', dec: 0 }, { k: 'Nr', label: 'f.Nr', min: 1, max: 20, step: 1, unit: 'u.pcs', dec: 0 },
@@ -248,10 +340,17 @@ const GROUPS: Group[] = [
     { key: 'finMat', opts: [['al', 'mat.al'], ['cu', 'mat.cu']], label: 'f.finMat' }, { key: 'tubeMat', opts: [['cu', 'mat.cu'], ['al', 'mat.al'], ['ss', 'mat.ss']], label: 'f.tubeMat' },
     { k: 'Nc', label: 'f.Nc', min: 1, max: 200, step: 1, unit: 'u.pcs', dec: 0 },
     { key: 'arr', opts: [['counter', 'arr.counter'], ['parallel', 'arr.parallel']], label: 'f.arr' },
+    { key: 'circ', opts: [['rows', 'circ.rows'], ['weave', 'circ.weave']], label: 'f.circ', when: i => i.hx === 'air' && i.Nr >= 2 },
+    { k: 'weaveN', label: 'f.weaveN', min: 2, max: 20, step: 1, unit: 'u.pcs', dec: 0, when: i => i.hx === 'air' && i.Nr >= 2 && i.circ === 'weave' },
   ] },
-  { g: 'g.sec', hx: ['plate', 'shell'], items: ['sfluid',
+  { g: 'g.casc', hx: ['plate'], when: isK('casc'), items: ['bfluid',
+    { k: 'csTe', label: 'f.csTe', min: -60, max: 100, step: 0.5, unit: '°C', dec: 1 },
+    { k: 'csTLiq', label: 'f.tLiq', min: -50, max: 150, step: 0.5, unit: '°C', dec: 1 },
+    { k: 'csSH', label: 'f.sh', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1 },
+  ] },
+  { g: 'g.sec', hx: ['plate', 'shell'], when: i => i.kind !== 'casc', items: ['sfluid',
     { k: 'sGlyc', label: 'f.sGlyc', min: 1, max: 60, step: 1, unit: '%', dec: 0, when: i => !!liqOf(i.sFluid)?.frac },
-    { k: 'sT', label: 'f.sT', min: -40, max: 130, step: 0.5, unit: '°C', dec: 1 }, { k: 'sV', label: 'f.sV', min: 0.01, max: 1e4, step: 0.01, unit: 'u.m3h', dec: 2 },
+    { k: 'sT', label: 'f.sT', min: -40, max: 200, step: 0.5, unit: '°C', dec: 1 }, { k: 'sV', label: 'f.sV', min: 0.01, max: 1e4, step: 0.01, unit: 'u.m3h', dec: 2 },
     { k: 'sP', label: 'f.sP', min: 1, max: 30, step: 0.5, unit: 'u.bar', dec: 1 },
   ] },
   { g: 'g.plate', hx: ['plate'], items: ['plpre',
@@ -261,11 +360,11 @@ const GROUPS: Group[] = [
     { k: 'plBeta', label: 'f.plBeta', min: 15, max: 75, step: 1, unit: '°', dec: 0 },
     { k: 'plT', label: 'f.plT', min: 0.1, max: 2, step: 0.05, unit: 'u.mm', dec: 2 }, { k: 'plDp', label: 'f.plDp', min: 5, max: 300, step: 1, unit: 'u.mm', dec: 0 },
     { key: 'plMat', opts: [['ss', 'mat.ss316'], ['ti', 'mat.ti']], label: 'f.plMat' },
-    { key: 'plArr', opts: [['counter', 'arr.counter'], ['parallel', 'arr.parallel']], label: 'f.arr' },
+    { key: 'plArr', opts: [['counter', 'arr.counter'], ['parallel', 'arr.parallel']], label: 'f.arr', when: i => i.kind !== 'casc' },
   ] },
   { g: 'g.pcalc', hx: ['plate'], items: [
     { k: 'plSeg', label: 'f.plSeg', min: 10, max: 200, step: 5, unit: '', dec: 0 },
-    { key: 'plCond', opts: [['yan', 'c.yan'], ['longo', 'c.longo']], label: 'f.plCond', when: isK('cond') },
+    { key: 'plCond', opts: [['yan', 'c.yan'], ['longo', 'c.longo']], label: 'f.plCond', when: isK('cond', 'casc') },
     { k: 'plRf', label: 'f.plRf', min: 0, max: 1, step: 0.005, unit: 'm²K/kW', dec: 3 },
     { k: 'plKA', label: 'f.plKA', min: 0.2, max: 5, step: 0.05, unit: '', dec: 2 }, { k: 'plKB', label: 'f.plKB', min: 0.2, max: 5, step: 0.05, unit: '', dec: 2 },
   ] },
@@ -298,7 +397,48 @@ const GROUPS: Group[] = [
     { k: 'stRfi', label: 'f.stRfi', min: 0, max: 1, step: 0.005, unit: 'm²K/kW', dec: 3 }, { k: 'stRfo', label: 'f.stRfo', min: 0, max: 1, step: 0.005, unit: 'm²K/kW', dec: 3 },
     { k: 'stKT', label: 'f.stKT', min: 0.2, max: 5, step: 0.05, unit: '', dec: 2 }, { k: 'stKS', label: 'f.stKS', min: 0.2, max: 5, step: 0.05, unit: '', dec: 2 },
   ] },
-  { g: 'g.calc', hx: ['air'], items: [
+  { g: 'g.rev', hx: ['air', 'plate', 'shell'], when: isK('evap', 'cond'), items: [
+    { key: 'rvOn', opts: [['off', 'sub.off'], ['on', 'sub.on']], label: 'f.rvOn' },
+    { k: 'rvTe', label: 'f.rvTe', min: -50, max: 60, step: 0.5, unit: '°C', dec: 1, when: i => i.rvOn === 'on' && i.kind === 'cond' },
+    { k: 'rvSH', label: 'f.sh', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => i.rvOn === 'on' && i.kind === 'cond' },
+    { k: 'rvTLiq', label: 'f.tLiq', min: -40, max: 90, step: 0.5, unit: '°C', dec: 1, when: i => i.rvOn === 'on' && i.kind === 'cond' },
+    { k: 'rvAirTe', label: 'f.airT', min: -40, max: 80, step: 0.5, unit: '°C', dec: 1, when: i => i.rvOn === 'on' && i.kind === 'cond' && i.hx === 'air' },
+    { k: 'rvRHe', label: 'f.airRH', min: 0, max: 100, step: 1, unit: '%', dec: 0, when: i => i.rvOn === 'on' && i.kind === 'cond' && i.hx === 'air' },
+    { k: 'rvSTe', label: 'f.sT', min: -40, max: 130, step: 0.5, unit: '°C', dec: 1, when: i => i.rvOn === 'on' && i.kind === 'cond' && i.hx !== 'air' },
+    { k: 'rvTc', label: 'f.rvTc', min: -20, max: 90, step: 0.5, unit: '°C', dec: 1, when: i => i.rvOn === 'on' && i.kind === 'evap' },
+    { k: 'rvTIn', label: 'f.tIn', min: -20, max: 180, step: 0.5, unit: '°C', dec: 1, when: i => i.rvOn === 'on' && i.kind === 'evap' },
+    { k: 'rvSC', label: 'f.sc', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => i.rvOn === 'on' && i.kind === 'evap' },
+    { k: 'rvAirTc', label: 'f.airT', min: -40, max: 80, step: 0.5, unit: '°C', dec: 1, when: i => i.rvOn === 'on' && i.kind === 'evap' && i.hx === 'air' },
+    { k: 'rvRHc', label: 'f.airRH', min: 0, max: 100, step: 1, unit: '%', dec: 0, when: i => i.rvOn === 'on' && i.kind === 'evap' && i.hx === 'air' },
+    { k: 'rvSTc', label: 'f.sT', min: -40, max: 130, step: 0.5, unit: '°C', dec: 1, when: i => i.rvOn === 'on' && i.kind === 'evap' && i.hx !== 'air' },
+  ] },
+  { g: 'g.sub', hx: ['air'], when: isK('cond'), items: [
+    { key: 'subOn', opts: [['off', 'sub.off'], ['on', 'sub.on']], label: 'f.subOn' },
+    { k: 'subK', label: 'f.subK', min: 2, max: 8, step: 1, unit: '→ 1', dec: 0, when: i => i.subOn === 'on' },
+    { k: 'subN1', label: 'f.subN1', min: 1, max: 500, step: 1, unit: 'u.pcs', dec: 0, when: i => i.subOn === 'on' },
+  ] },
+  { g: 'g.coil2', hx: ['dry'], items: [
+    { k: 'dyNr2', label: 'f.Nr', min: 1, max: 20, step: 1, unit: 'u.pcs', dec: 0 }, { k: 'dyNc2', label: 'f.Nc', min: 1, max: 200, step: 1, unit: 'u.pcs', dec: 0 },
+    { k: 'dyFp2', label: 'f.Fp', min: 0.8, max: 15, step: 0.05, unit: 'u.mm', dec: 2 },
+  ] },
+  { g: 'g.frost', hx: ['air'], when: frostOn, items: [
+    { k: 'frH', label: 'f.frH', min: 0.5, max: 72, step: 0.5, unit: 'u.h', dec: 1 }, { k: 'frDt', label: 'f.frDt', min: 2, max: 60, step: 1, unit: 'u.min', dec: 0 },
+    { k: 'frFan', label: 'f.frFan', min: 0, max: 3000, step: 5, unit: 'u.Pa', dec: 0 },
+    { k: 'frQ', label: 'f.frQ', min: 30, max: 99, step: 1, unit: '%', dec: 0 }, { k: 'frBlk', label: 'f.frBlk', min: 10, max: 95, step: 1, unit: '%', dec: 0 },
+    { k: 'frRho', label: 'f.frRho', min: 0, max: 900, step: 5, unit: 'u.kgm3', dec: 0 },
+    { key: 'dfM', opts: [['el', 'df.el'], ['gly', 'df.gly']], label: 'f.dfM' },
+    { k: 'dfTEnd', label: 'f.dfTEnd', min: 1, max: 40, step: 0.5, unit: '°C', dec: 1 }, { k: 'dfMin', label: 'f.dfMin', min: 2, max: 120, step: 1, unit: 'u.min', dec: 0 },
+    { k: 'dfEta', label: 'f.dfEta', min: 5, max: 100, step: 1, unit: '%', dec: 0 },
+    { k: 'dfNh', label: 'f.dfNh', min: 1, max: 500, step: 1, unit: 'u.pcs', dec: 0, when: i => i.dfM === 'el' },
+    { k: 'dfLh', label: 'f.dfLh', min: 100, max: 20000, step: 10, unit: 'u.mm', dec: 0, when: i => i.dfM === 'el' },
+    { k: 'dfDh', label: 'f.dfDh', min: 3, max: 25, step: 0.1, unit: 'u.mm', dec: 1, when: i => i.dfM === 'el' },
+    'gfluid',
+    { k: 'dfGlyc', label: 'f.glyc', min: 1, max: 60, step: 1, unit: '%', dec: 0, when: i => i.dfM === 'gly' && !!liqOf(i.dfGly)?.frac },
+    { k: 'dfGT', label: 'f.dfGT', min: 2, max: 95, step: 0.5, unit: '°C', dec: 1, when: i => i.dfM === 'gly' },
+    { k: 'dfGN', label: 'f.dfGN', min: 1, max: 1000, step: 1, unit: 'u.pcs', dec: 0, when: i => i.dfM === 'gly' },
+    { k: 'dfGC', label: 'f.dfGC', min: 1, max: 200, step: 1, unit: 'u.pcs', dec: 0, when: i => i.dfM === 'gly' },
+  ] },
+  { g: 'g.calc', hx: ['air', 'dry'], items: [
     { k: 'nseg', label: 'f.nseg', min: 1, max: 40, step: 1, unit: '', dec: 0 },
     { key: 'evapCorr', opts: [['shah', 'c.shah'], ['gw', 'c.gw']], label: 'f.evapCorr', when: isK('evap') },
     { key: 'condCorr', opts: [['cav', 'c.cav'], ['shah', 'c.shah79']], label: 'f.condCorr', when: isK('cond') },
@@ -319,7 +459,7 @@ function fluidHtml(): string {
   const o = (v: string, l: string, sel: string) => `<option value="${v}"${v === sel ? ' selected' : ''}>${esc(l)}</option>`;
   const cur = st.inp.fluid;
   let s = `<div class="fld fldw"><label for="fl">${t('f.fluid')}</label><select id="fl" data-fl="1">`
-    + `<optgroup label="${esc(t('fg.pure'))}">${list.map(([v, l]) => o(v, l, cur)).join('')}</optgroup>`
+    + `<optgroup label="${esc(t('fg.pure'))}">${list.map(([v, l]) => o(v, l, cur)).join('')}${cur !== 'mix' && !list.some(l => l[0] === cur) && !BLENDS.some(b => b.id === cur) ? o(cur, cur, cur) : ''}</optgroup>`
     + `<optgroup label="${esc(t('fg.blend'))}">${BLENDS.map(b => o(b.id, b.id, cur)).join('')}</optgroup>`
     + `<optgroup label="${esc(t('fg.own'))}">${o('mix', t('fg.ownmix'), cur)}</optgroup></select></div>`;
   const b = BLENDS.find(x => x.id === cur);
@@ -327,13 +467,20 @@ function fluidHtml(): string {
   if (cur === 'mix') {
     for (let n = 0; n < 3; n++) {
       const id = st.inp.mixC[n] ?? '';
-      s += `<div class="fld flc"><select data-mixc="${n}" aria-label="${t('fg.comp')} ${n + 1}">${n > 0 ? `<option value=""${id ? '' : ' selected'}>—</option>` : ''}${MIXC.map(([v, l]) => o(v, l, id)).join('')}</select>`
+      s += `<div class="fld flc"><select data-mixc="${n}" aria-label="${t('fg.comp')} ${n + 1}">${n > 0 ? `<option value=""${id ? '' : ' selected'}>—</option>` : ''}${MIXC.map(([v, l]) => o(v, l, id)).join('')}${id && !MIXC.some(m => m[0] === id) ? o(id, id, id) : ''}</select>`
         + `<input type="number" data-mixw="${n}" min="0" max="100" step="0.5" value="${id ? +(st.inp.mixW[n] ?? 0).toFixed(2) : 0}" aria-label="${t('fg.share')}"${id ? '' : ' disabled'}><span class="un">${t('fg.massp')}</span></div>`;
     }
     const sum = mixSum(st.inp), ok = mixReady(st.inp);
     s += `<p class="ro warnc" id="mixsum"${ok ? ' hidden' : ''}>${ok ? '' : `${t('fg.sum')} ${num(sum, 1)} % ≠ 100 %`}</p>`;
   }
   return s;
+}
+/** side B refrigerant of the plate cascade (pure fluids and ready blends) */
+function bfluidHtml(): string {
+  const o = (v: string, l: string) => `<option value="${v}"${v === st.inp.csFluid ? ' selected' : ''}>${esc(l)}</option>`;
+  return `<div class="fld fldw"><label for="bfl">${t('f.csFluid')}</label><select id="bfl" data-bfl="1">`
+    + `<optgroup label="${esc(t('fg.pure'))}">${REFRIGERANTS.map(([v, l]) => o(v, l)).join('')}${!REFRIGERANTS.some(l => l[0] === st.inp.csFluid) && !BLENDS.some(b => b.id === st.inp.csFluid) ? o(st.inp.csFluid, st.inp.csFluid) : ''}</optgroup>`
+    + `<optgroup label="${esc(t('fg.blend'))}">${BLENDS.map(b => o(b.id, b.id)).join('')}</optgroup></select></div>`;
 }
 /** a share typed in: the other components take the rest to 100 %, the last one first (as in the HTHP tool) */
 function mixBalance(n: number): void {
@@ -357,12 +504,13 @@ function stpreHtml(): string {
 /** English name of a shell-and-tube preset */
 const stName = (p: StPre) => `${p.place === 'shell' ? 'Cond. gas in shell' : p.Np === 1 && p.Nt === 57 ? 'Gas cooler' : p.inner === 'microfin' ? 'DX' : 'Water/water'} · Ø${p.Ds} × ${p.L}, ${p.Nt} × ${p.Do} mm${p.inner === 'microfin' ? ' micro-fin' : p.outer === 'lowfin' ? ' low-fin' : ''}, ${p.Np} pass${p.Np > 1 ? 'es' : ''}`;
 /** label of a group or a tab: a heat-exchanger-specific text (key.pl) for plates and shell-and-tube where there is one */
-const lab = (k: string) => (st.inp.hx !== 'air' && t(k + '.pl') !== k + '.pl' ? t(k + '.pl') : t(k));
+const lab = (k: string) => (st.inp.hx === 'plate' && st.inp.kind === 'casc' && t(k + '.cs') !== k + '.cs' ? t(k + '.cs') : (st.inp.hx === 'plate' || st.inp.hx === 'shell') && t(k + '.pl') !== k + '.pl' ? t(k + '.pl') : t(k));
 function rail(): string {
-  let s = `<div class="sysbox"><span class="sysh">${t('g.hx')}</span><div class="seg vseg" role="group">` + (['air', 'plate', 'shell'] as const).map(h => `<button type="button" data-hx="${h}" aria-pressed="${st.inp.hx === h}">${t('hx.' + h)}</button>`).join('') + '</div></div>';
-  s += `<div class="sysbox"><span class="sysh">${t('g.kind')}</span><div class="seg vseg" role="group">` + KINDS.map(k => `<button type="button" data-kind="${k}" aria-pressed="${st.inp.kind === k}">${t('kind.' + k)}</button>`).join('') + '</div></div>';
+  let s = `<div class="sysbox"><label class="sysh" for="hxsel">${t('g.hx')}</label><select id="hxsel" class="hxsel" data-hxs="1">` + (['air', 'plate', 'shell', 'dry'] as const).map(h => `<option value="${h}"${st.inp.hx === h ? ' selected' : ''}>${t('hx.' + h)}</option>`).join('') + '</select></div>';
+  if (st.inp.hx !== 'dry') s += `<div class="sysbox"><span class="sysh">${t('g.kind')}</span><div class="seg vseg" role="group">` + KINDS.filter(k => k !== 'casc' || st.inp.hx === 'plate').map(k => `<button type="button" data-kind="${k}" aria-pressed="${st.inp.kind === k}">${t('kind.' + k)}</button>`).join('') + '</div></div>';
   for (const g of GROUPS) {
     if (g.hx && !g.hx.includes(st.inp.hx)) continue;
+    if (g.when && !g.when(st.inp)) continue;
     const gl = lab(g.g);
     s += `<details class="grp" data-g="${g.g}"${st.open[g.g] ? ' open' : ''}><summary><span>${gl}</span></summary><div class="grp-in">`;
     for (const it of g.items) {
@@ -371,6 +519,10 @@ function rail(): string {
       else if (it === 'sfluid') s += sfluidHtml();
       else if (it === 'plpre') s += plpreHtml();
       else if (it === 'stpre') s += stpreHtml();
+      else if (it === 'cfluid') { if (st.inp.dyMode === 'water') s += `<div class="fld fldw"><label for="cfl">${t('f.dyCF')}</label><select id="cfl" data-cfl="1">${liqOptions(st.inp.dyCF)}</select></div>`; }
+      else if (it === 'hfluid') { if (st.inp.dyMode === 'water') s += `<div class="fld fldw"><label for="hfl">${t('f.dyHF')}</label><select id="hfl" data-hfl="1">${liqOptions(st.inp.dyHF)}</select></div>`; }
+      else if (it === 'bfluid') s += bfluidHtml();
+      else if (it === 'gfluid') { if (st.inp.dfM === 'gly') s += `<div class="fld fldw"><label for="gfl">${t('f.dfGly')}</label><select id="gfl" data-gfl="1">${liqOptions(st.inp.dfGly)}</select></div>`; }
       else if (isSeg(it)) s += segHtml(it);
       else { const f = it as Field; s += `<div class="fld" id="fld-${f.k}"${f.when && !f.when(st.inp) ? ' hidden' : ''}><label for="n-${f.k}">${t(f.label)}</label><input type="number" id="n-${f.k}" data-k="${f.k}" min="${f.min}" max="${f.max}" step="${f.step}" value="${+(st.inp[f.k] as number).toFixed(f.dec)}"><span class="un">${unit(f.unit)}</span></div>`; }
     }
@@ -378,34 +530,65 @@ function rail(): string {
   }
   return s;
 }
-const TABS = ['scheme', 'prof', 'geo', 'meth'];
+function tabsOf(i: Inputs): string[] { return i.hx === 'air' ? ['scheme', 'prof', 'geo', 'frost', 'rev', 'meth'] : i.hx === 'dry' ? ['scheme', 'c1', 'c2', 'meth'] : i.kind === 'casc' ? ['scheme', 'prof', 'geo', 'meth'] : ['scheme', 'prof', 'geo', 'rev', 'meth']; }
 const kpi = (id: string, key: string) => `<div class="kpi" id="kc-${id}" title="${esc(t(key))}"><span class="kl">${t(key)}</span><span class="kv" id="k-${id}">—</span></div>`;
 function shell(): void {
   $('app').innerHTML =
     `<header class="bar"><div class="brand"><strong>HE Calculation tool</strong><span class="sub">${t('app.sub')}</span><span class="ver">v${__APP_VERSION__}</span></div>`
     // phone: the menu folds behind the "more" button
     + `<button type="button" class="more" id="btn-more" aria-expanded="false" aria-controls="menu" aria-label="${t('mb.menu')}">⋯</button>`
-    + `<nav class="menu" id="menu"><button type="button" id="btn-reset">${t('menu.reset')}</button><button type="button" id="btn-csv">${t('menu.csv')}</button>`
+    + `<nav class="menu" id="menu"><button type="button" id="btn-reset">${t('menu.reset')}</button><button type="button" id="btn-csv">${t('menu.csv')}</button><button type="button" id="btn-duty" title="${esc(t('menu.dutyT'))}">${t('menu.duty')}</button><input type="file" id="duty-file" accept=".json,application/json" hidden>`
     + `<div class="seg lang" role="group" aria-label="Language"><button type="button" data-lang="uk" aria-pressed="${st.lang === 'uk'}">UK</button><button type="button" data-lang="en" aria-pressed="${st.lang === 'en'}">EN</button></div>`
     + `<div class="seg lang theme" role="group">` + (['auto', 'light', 'dark'] as Theme[]).map(v => `<button type="button" data-theme-set="${v}" title="${t('th.' + v)}" aria-pressed="${(st.theme ?? 'auto') === v}">${{ auto: '◐', light: '☀', dark: '☾' }[v]}</button>`).join('') + '</div></nav></header>'
     + `<div class="work"><aside class="rail" id="rail" aria-label="${t('mb.params')}"><div class="rhead"><b>${t('mb.params')}</b><span class="rh-v">Q <b id="r-q">—</b></span><button type="button" class="rclose" id="btn-rclose">${t('mb.done')}</button></div><div class="rail-in" id="rail-in">${rail()}</div></aside>`
     + `<div class="rback" id="rback"></div><main class="main">`
     // narrow screen: a compact bar at the top with the parameters button and the main readings
     + `<div class="mbar"><button type="button" class="mpar" id="btn-rail" aria-controls="rail" aria-expanded="false">☰ ${t('mb.params')}</button><span class="mv">Q <b id="m-q">—</b></span><span class="mv">${t('mb.out')} <b id="m-out">—</b></span><span class="mst" id="m-st"></span></div>`
-    + `<section class="kpis"><div class="kpi lead"><span class="kl">${t('k.Q')}</span><span class="kv" id="k-q">—</span></div>`
-    + (st.inp.hx !== 'air'
+    + `<section class="kpis"><div class="kpi lead"><span class="kl">${t(st.inp.hx === 'dry' ? 'k.dry.wr' : 'k.Q')}</span><span class="kv" id="k-q">—</span></div>`
+    + (st.inp.hx === 'plate' && st.inp.kind === 'casc'
+      ? kpi('m', 'k.cs.m') + kpi('out', 'k.cs.outA') + kpi('air', 'k.cs.outB') + kpi('dp', 'k.cs.dpA') + kpi('dpa', 'k.cs.dpB') + kpi('vf', 'k.U') + kpi('ch', 'k.ch') + kpi('cond', 'k.A')
+      : st.inp.hx === 'dry'
+      ? kpi('m', 'k.dry.w') + kpi('out', 'k.dry.out') + kpi('air', 'k.dry.q1') + kpi('dp', 'k.dry.q2') + kpi('dpa', 'k.dpa') + kpi('vf', 'k.dry.p') + kpi('ch', 'k.dry.cop') + kpi('cond', 'k.dry.tc')
+      : st.inp.hx !== 'air'
       ? kpi('m', 'k.mA') + kpi('out', 'k.outA') + kpi('air', 'k.secOut') + kpi('dp', 'k.dpA') + kpi('dpa', 'k.dpB') + kpi('vf', 'k.U') + kpi('ch', 'k.ch') + kpi('cond', 'k.A')
       : kpi('m', 'k.m') + kpi('out', 'k.out') + kpi('air', 'k.air') + kpi('dp', 'k.dp') + kpi('dpa', 'k.dpa') + kpi('vf', 'k.vf') + kpi('ch', 'k.ch') + kpi('cond', 'k.cond')) + '</section>'
-    + `<div class="status" id="status" role="status"></div>`
-    + `<div class="tabs" role="tablist">` + TABS.map(k => `<button type="button" role="tab" data-tab="${k}" aria-selected="${st.tab === k}">${lab('t.' + k)}</button>`).join('') + '</div>'
+    + `<div class="duty" id="duty"${st.duty ? '' : ' hidden'}></div><div class="status" id="status" role="status"></div>`
+    + `<div class="tabs" role="tablist">` + tabsOf(st.inp).map(k => `<button type="button" role="tab" data-tab="${k}" aria-selected="${st.tab === k}">${lab(st.inp.hx === 'dry' && k === 'scheme' ? 'dy.tab' : 't.' + k)}</button>`).join('') + '</div>'
     + `<section class="pane" id="pane" role="tabpanel"></section></main></div>`;
+  dutyShow();
 }
 function refreshRail(): void { bad.clear(); $('rail-in').innerHTML = rail(); }
 function applyTheme(): void { const r = document.documentElement; if (!st.theme || st.theme === 'auto') r.removeAttribute('data-theme'); else r.setAttribute('data-theme', st.theme); }
 
 // ---------------------------------------------------------------- calculation (worker)
-type AnyRes = CoilResult | PlateResult | ShellResult;
-const runAny = (i: Inputs): AnyRes => (i.hx === 'plate' ? solvePlate(toPlate(i)) : i.hx === 'shell' ? solveShell(toShell(i)) : solveCoil(toCore(i)));
+type AnyRes = CoilResult | PlateResult | ShellResult | DryerResult | SubResult | CascResult;
+/** a k → 1 merge that fits: k divides Nc (else 2 with an even Nc), branches take about 2/3 of the group's tubes */
+function subFit(i: Inputs): void {
+  // the nearest k ≥ 2 that divides the circuit count and the tubes of a group's row band
+  let k = Math.max(2, Math.round(i.subK));
+  const fits = (q: number) => i.Nc % q === 0 && Number.isInteger(i.Nt / (i.Nc / q) / q);
+  if (!fits(k)) { const c = [...Array(Math.max(0, i.Nc - 1)).keys()].map(x => x + 2).filter(fits).sort((a, b) => Math.abs(a - k) - Math.abs(b - k)); if (c.length) k = c[0]; }
+  i.subK = k;
+  const tpg = i.Nr * i.Nt / (i.Nc / k);
+  if (!(i.subN1 >= 1 && k * i.subN1 < tpg)) i.subN1 = Math.max(1, Math.floor(tpg * 2 / 3 / k));
+}
+const subOn = (i: Inputs) => i.hx === 'air' && i.kind === 'cond' && i.subOn === 'on';
+/** the reversed duty of the same exchanger: evaporator ↔ condenser, the refrigerant runs the other way (counter ↔
+ *  parallel to the secondary side), with the conditions of the other mode */
+export function revInputs(i: Inputs): Inputs {
+  const ev = i.kind === 'cond';   // the reversed exchanger is an evaporator
+  const flip = (a: 'counter' | 'parallel') => (a === 'counter' ? 'parallel' as const : 'counter' as const);
+  return { ...i, kind: ev ? 'evap' : 'cond', arr: flip(i.arr), plArr: flip(i.plArr), stArr: flip(i.stArr), rvOn: 'off', subOn: 'off', revO: true,
+    ...(ev ? { te: i.rvTe, tgt: 'sh' as Tgt, sh: i.rvSH, inMode: 'tliq' as const, tLiq: i.rvTLiq, airT: i.rvAirTe, airRH: i.rvRHe, sT: i.rvSTe }
+      : { tc: i.rvTc, tgt: 'sc' as Tgt, sc: i.rvSC, tIn: i.rvTIn, airT: i.rvAirTc, airRH: i.rvRHc, sT: i.rvSTc, stPlace: 'tube' as const }) };
+}
+const revOn = (i: Inputs) => i.rvOn === 'on' && i.hx !== 'dry' && (i.kind === 'evap' || i.kind === 'cond');
+const runAny = (i: Inputs): AnyRes => {
+  const r = runOne(i);
+  if (r.ok && revOn(i)) (r as AnyRes & { rev?: AnyRes }).rev = i.hx === 'shell' && i.kind === 'cond' && i.stPlace === 'shell' ? { ok: false, err: 'err.rev.shell', warn: [] } as unknown as AnyRes : runOne(revInputs(i));
+  return r;
+};
+const runOne = (i: Inputs): AnyRes => (i.hx === 'plate' ? (i.kind === 'casc' ? solveCascade(toCascade(i)) : solvePlate(toPlate(i))) : i.hx === 'shell' ? solveShell(toShell(i)) : i.hx === 'dry' ? solveDryer(toDryer(i)) : subOn(i) ? solveSub({ coil: toCore(i), k: i.subK, n1: i.subN1 }) : solveCoil(toCore(i)));
 let worker: Worker | null = null, reqId = 0, last: AnyRes | null = null, lastInp: Inputs | null = null, timer = 0, t0 = 0;
 const SCRIPT_SRC = typeof document !== 'undefined' ? (document.currentScript as HTMLScriptElement | null)?.textContent ?? '' : '';
 async function wasmBytes(): Promise<ArrayBuffer> {
@@ -416,8 +599,15 @@ async function wasmBytes(): Promise<ArrayBuffer> {
 }
 function workerMain(): void {
   const ctx = self as unknown as { onmessage: (e: MessageEvent) => void; postMessage: (m: unknown) => void };
-  let latest: { id: number; inp: Inputs } | null = null, running = false;
+  let latest: { id: number; inp: Inputs } | null = null, latestFr: { id: number; inp: Inputs } | null = null, running = false;
   const run = async () => {
+    if (!latest && latestFr) {
+      const d = latestFr; latestFr = null; running = true;
+      let out: FrostResult | { err: string };
+      try { out = await withCP(() => solveFrost(toFrost(d.inp))); } catch (e) { out = { err: String((e as Error)?.message ?? e) }; }
+      ctx.postMessage({ kind: 'fres', id: d.id, out });
+      setTimeout(run, 0); return;
+    }
     if (!latest) { running = false; return; }
     const d = latest; latest = null; running = true;
     let out: AnyRes | { err: string };
@@ -429,6 +619,7 @@ function workerMain(): void {
     const d = e.data;
     if (d.kind === 'init') { try { await initCP(d.wasm); ctx.postMessage({ kind: 'ready' }); } catch (err) { ctx.postMessage({ kind: 'fail', err: String(err) }); } }
     else if (d.kind === 'calc') { latest = d; if (!running) { running = true; setTimeout(run, 0); } }
+    else if (d.kind === 'frost') { latestFr = d; if (!running) { running = true; setTimeout(run, 0); } }
   };
 }
 async function spawn(): Promise<Worker> {
@@ -440,6 +631,7 @@ async function spawn(): Promise<Worker> {
       const d = e.data;
       if (d.kind === 'ready') { w.onerror = () => restartWorker('err.worker'); res(w); }
       else if (d.kind === 'fail') rej(new Error(d.err));
+      else if (d.kind === 'fres' && d.id === frId) gotFrost('ok' in d.out ? d.out : { ok: false, err: thrown(d.out.err) } as unknown as FrostResult);
       else if (d.kind === 'res' && d.id === reqId) {
         // a thrown error carries only its text: shown as a failed result
         got('ok' in d.out ? d.out : { ok: false, err: thrown(d.out.err) } as unknown as AnyRes);
@@ -471,25 +663,73 @@ function fail(msg: () => string): void {
   showFail();
 }
 const thrown = (e: unknown) => { const m = String((e as Error)?.message ?? e); return m.startsWith('err.') ? m : 'err.calc:' + m; };
+let lastMs = 0;
 function got(r: AnyRes): void {
-  busy = false; clearTimeout(watch);
-  last = r; lastInp = clone(st.inp); errFn = null; render();
+  busy = false; clearTimeout(watch); lastMs = performance.now() - t0;
+  last = r; lastInp = reqInp ?? clone(st.inp); errFn = null; render(); dutyShow();
 }
+// ---------------------------------------------------------------- duty from the HTHP Calculation tool
+/** the readings of a result for the comparison with the duty */
+function resCmp(r: AnyRes | null, i: Inputs | null): ResCmp | null {
+  if (!r || !r.ok || !i || i.hx === 'dry') return null;
+  if (i.hx === 'plate' && i.kind === 'casc') { const c = r as CascResult; return { Q: c.Q, m: c.A.m, secOut: NaN }; }
+  if (i.hx === 'air') { const c = r as CoilResult; return { Q: c.Q, m: c.m, secOut: c.air.tOut }; }
+  const p = r as PlateResult | ShellResult; return { Q: p.Q, m: p.m, secOut: p.sec.tOut };
+}
+function dutyShow(): void {
+  const el = document.getElementById('duty'); if (!el) return;
+  el.hidden = !st.duty;
+  el.innerHTML = st.duty ? dutyHtml(st.duty, lastInp?.kind ?? st.inp.kind, resCmp(last, lastInp), st.dutyN ?? []) : '';
+}
+/** take the conditions of a duty (the geometry stays as it is) */
+function takeDuty(p: HePacket): void {
+  const v = dutySet(p.duty, st.inp.hx);
+  if (st.inp.hx !== v.hx) {
+    if (st.inp.kind === 'casc' && v.hx !== 'plate') switchKind('cond');
+    st.inp.hx = v.hx;
+  }
+  if (st.inp.kind !== v.kind) switchKind(v.kind);
+  Object.assign(st.inp, v.set);
+  if (!tabsOf(st.inp).includes(st.tab)) st.tab = 'scheme';
+  st.duty = p; st.dutyN = v.notes; bad.clear(); last = null; lastInp = null; errFn = null;
+}
+function dutyFromFile(f: File): void {
+  void f.text().then(txt => {
+    let p: HePacket | null = null;
+    try { p = parsePacket(txt); } catch (e) { status('err', t(String((e as Error).message))); return; }
+    if (!p) { status('err', t('hd.bad')); return; }
+    takeDuty(p); shell(); save(); calc(); dutyShow();
+  });
+}
+let reqInp: Inputs | null = null;
 function calc(): void {
   clearTimeout(timer);
+  // a result of an earlier request that arrives after the inputs changed is dropped (it belongs to other inputs)
+  reqId++;
   timer = window.setTimeout(() => {
     if (bad.size) { fail([...bad.values()][0]); return; }
     if (!mixReady(st.inp)) { fail(() => `${t('fg.sum')} ${num(mixSum(st.inp), 1)} % ≠ 100 %`); return; }
-    reqId++; t0 = performance.now(); busy = true;
+    t0 = performance.now(); busy = true; reqInp = clone(st.inp);
     status('busy', t('st.calc'));
     if (worker) {
       worker.postMessage({ kind: 'calc', id: reqId, inp: st.inp });
       // a calculation that hangs, or a worker that died: start a new one
-      clearTimeout(watch); watch = window.setTimeout(() => restartWorker('err.timeout'), 45000);
+      clearTimeout(watch); watch = window.setTimeout(() => restartWorker('err.timeout'), 120000);
     } else if (mainThread) { const id = reqId; void withCP(() => runAny(st.inp)).then(r => { if (id === reqId) got(r); }, e => { if (id === reqId) got({ ok: false, err: thrown(e) } as unknown as AnyRes); }); }
   }, 120);
 }
+// frost in time: on demand (its tab), for the inputs of the last good result
+let frId = 0, frKey = '', frRes: FrostResult | null = null, frT0 = 0;
+function frostReq(i: Inputs): void {
+  const key = JSON.stringify(toFrost(i));
+  if (key === frKey) return;
+  frKey = key; frRes = null; frId++; frT0 = performance.now();
+  if (worker) worker.postMessage({ kind: 'frost', id: frId, inp: i });
+  else if (mainThread) { const id = frId; void withCP(() => solveFrost(toFrost(i))).then(r => { if (id === frId) gotFrost(r); }, e => { if (id === frId) gotFrost({ ok: false, err: thrown(e) } as unknown as FrostResult); }); }
+}
+function gotFrost(r: FrostResult): void { frRes = r; frT0 = performance.now() - frT0; if (st.tab === 'frost') pane(); }
 function restartWorker(key: string): void {
+  frKey = '';
   try { worker?.terminate(); } catch { /* gone */ }
   worker = null;
   fail(() => t(key));
@@ -533,14 +773,21 @@ function setK(id: string, html: string, show = true): void { const e = document.
 function render(): void {
   const r0 = last;
   if (!r0) { if (errFn) showFail(); else if (busy) status('busy', t('st.calc')); return; }
+  if (r0.ok && lastInp?.hx === 'plate' && lastInp.kind === 'casc') { renderCasc(r0 as CascResult, lastInp); return; }
   if (r0.ok && lastInp?.hx === 'plate') { renderPlate(r0 as PlateResult, lastInp); return; }
   if (r0.ok && lastInp?.hx === 'shell') { renderShell(r0 as ShellResult, lastInp); return; }
+  if (lastInp?.hx === 'dry') { renderDry(r0 as DryerResult, lastInp); return; }
   const r = r0 as CoilResult;
   if (!r.ok) { const e = r.err ?? 'err.calc'; errFn = () => errText(e); showFail(); return; }
   const i = lastInp!;
   const Q = Math.abs(r.Q);
   setK('q', kW(Q) + (i.kind === 'evap' || i.kind === 'liq' ? ks(`${t('k.shr')} ${num(r.Qsens / r.Q * 100, 0)} %`) : ''));
-  setK('m', `${num(r.m * 3600, r.m * 3600 < 100 ? 1 : 0)}<span class="ku"> ${t('u.kgh')}</span>` + ks(`G ${num(r.ref.G, 0)} kg/(m²s)`));
+  const SB = (r as SubResult).sub;
+  if (SB?.base) {
+    const pc = (x: CoilResult) => `${Q >= Math.abs(x.Q) ? '+' : '−'}${num(Math.abs(Q / Math.abs(x.Q) - 1) * 100, 1)} % ${t('sb.vs').replace('{n}', String(x === SB.base ? SB.nIn : SB.nOut))}`;
+    setK('q', kW(Q) + ks(pc(SB.base) + (SB.base2 ? ' · ' + pc(SB.base2) : '')));
+  }
+  setK('m', `${num(r.m * 3600, r.m * 3600 < 100 ? 1 : 0)}<span class="ku"> ${t('u.kgh')}</span>` + ks(`G${(r as SubResult).sub ? ` ${num((r as SubResult).sub!.Gb, 0)} → ` : " "}${num(r.ref.G, 0)} kg/(m²s)`));
   const R = r.ref;
   let out = `${num(R.tOut, 1)}<span class="ku"> °C</span>`;
   if (Number.isFinite(R.sh)) out += ks(`${t('k.sh')} ${num(R.sh, 1)} K`);
@@ -551,12 +798,13 @@ function render(): void {
   setK('air', `${num(r.air.tOut, 1)}<span class="ku"> °C</span>` + ks(`${num(r.air.rhOut * 100, 0)} %`));
   const dts = R.glide > 0.05 ? ks(`${t('k.glide')} ${num(R.glide, 1)} K`) : Number.isFinite(R.tSatIn) && Number.isFinite(R.tSatOut) && i.kind !== 'gc' && i.kind !== 'liq' ? ks(`${t('k.dts')} ${num(Math.abs(R.tSatIn - R.tSatOut), 2)} K`) : '';
   setK('dp', `${num(R.dp / 1e3, 1)}<span class="ku"> ${t('u.kPa')}</span>` + dts);
+  if (SB) setK('dp', `${num(R.dp / 1e3, 1)}<span class="ku"> ${t('u.kPa')}</span>` + ks(`${t('sb.merge')}: ${mergeTxt(r as SubResult)}`));
   setK('dpa', `${num(r.air.dp, 0)}<span class="ku"> ${t('u.Pa')}</span>`);
   setK('vf', `${num(r.air.vFace, 2)}<span class="ku"> ${t('u.ms')}</span>`);
   setK('ch', i.kind === 'liq' ? `${num(r.a.Vi * 1e3, 2)}<span class="ku"> л</span>` + ks(t('k.vol')) : `${num(R.charge, R.charge < 1 ? 3 : 2)}<span class="ku"> ${t('u.kg')}</span>`);
   setK('cond', `${num(r.cond, 2)}<span class="ku"> ${t('u.kgh')}</span>`, i.kind === 'evap' || i.kind === 'liq');
   const list = warnList(r.warn);
-  const ms = performance.now() - t0;
+  const ms = lastMs;
   status(list.length ? 'warn' : 'ok', `${t('st.ok')} ${num(ms / 1000, 1)} s` + (list.length ? ` · ${t('st.warn')}` : ''), list);
   pane();
 }
@@ -567,6 +815,27 @@ function warnList(warn: string[]): string[] {
   const list = warn.filter(w => !w.startsWith('w.range.')).map(w => { const k = w.split(':')[0]; return t(k).replace('{v}', fmtArg(w.slice(k.length + 1))); });
   if (rng.length) list.push(`${t('w.range')}: ${rng.join(', ')}`);
   return list;
+}
+function renderDry(r: DryerResult, i: Inputs): void {
+  if (!r.ok) { const e = r.err ?? 'err.calc'; errFn = () => errText(e); showFail(); return; }
+  const o = r.pts[2], C = r.cyc;
+  setK('q', `${num(r.water, 2)}<span class="ku"> ${t('u.kgh')}</span>`);
+  { const kl = document.querySelector('.kpi.lead .kl'); if (kl) kl.textContent = t(r.warn.some(w => w.endsWith('w.dry.frost')) ? 'k.dry.wrf' : 'k.dry.wr'); }
+  setK('m', `${num(r.pts[1].t, 1)}<span class="ku"> °C</span>` + ks(`${num(r.pts[1].rh * 100, 0)} % · ${num(r.pts[1].w * 1e3, 2)} g/kg`));
+  setK('out', `${num(o.t, 1)}<span class="ku"> °C</span>` + ks(`${num(o.rh * 100, 0)} % · ${num(o.w * 1e3, 2)} g/kg`));
+  setK('air', kW(r.Q1));
+  setK('dp', kW(r.Q2));
+  setK('dpa', `${num(r.dpAir, 0)}<span class="ku"> ${t('u.Pa')}</span>`);
+  const hasP = !!C && Number.isFinite(C.P);
+  setK('vf', hasP ? kW(C!.P) : '—', hasP);
+  setK('ch', hasP ? `${num(C!.COP, 2)}` + ks(`SMER ${num(C!.SMER, 2)} ${t('u.kgkwh')}`) : '—', hasP);
+  setK('cond', C && C.tGc !== undefined ? `${num(C.pc / 1e5, 1)}<span class="ku"> ${t('u.bar')}</span>` + ks(`${num(C.t2, 1)} → ${num(C.tGc, 1)} °C`) : C ? `${num(C.tc, 1)}<span class="ku"> °C</span>` + ks(`t2 ${num(C.t2, 1)} °C`) : r.heat ? `${num(r.heat.m * 3600, 0)}<span class="ku"> ${t('u.kgh')}</span>` + ks(`${t('k.dry.hout')} ${num(r.heat.tOut, 1)} °C`) : '—');
+  const ck = document.querySelector('#kc-cond .kl'); if (ck) ck.textContent = t(C?.tGc !== undefined ? 'k.dry.pgc' : C ? 'k.dry.tc' : 'k.dry.hm');
+  setMini(`${num(r.water, 2)} ${t('u.kgh')}`, `${num(o.t, 1)} °C`);
+  // (each coil's warning translated on its own, then its coil named: a marker inside the key would hide the text)
+  const list = r.warn.flatMap(w => { const m = /^([12])\|(.*)$/.exec(w); return m ? warnList([m[2]]).map(x => `${x} (${t('dy.coil' + m[1])})`) : warnList([w]); });
+  status(list.length ? 'warn' : 'ok', `${t('st.ok')} ${num(lastMs / 1000, 1)} s` + (list.length ? ` · ${t('st.warn')}` : ''), list);
+  pane();
 }
 function renderPlate(r: PlateResult, i: Inputs): void {
   const Q = Math.abs(r.Q), R = r.ref, S = r.sec;
@@ -586,8 +855,25 @@ function renderPlate(r: PlateResult, i: Inputs): void {
   setK('cond', `${num(r.a.A, 2)}<span class="ku"> ${t('u.m2')}</span>` + ks(`${i.plN} ${t('pl.plates')}`));
   setMini(`${num(Q / 1e3, Q < 1e4 ? 2 : 1)} ${t('u.kW')}`, `${num(R.tOut, 1)} °C`);
   const list = warnList(r.warn);
-  const ms = performance.now() - t0;
+  const ms = lastMs;
   status(list.length ? 'warn' : 'ok', `${t('st.ok')} ${num(ms / 1000, 1)} s` + (list.length ? ` · ${t('st.warn')}` : ''), list);
+  pane();
+}
+function renderCasc(r: CascResult, i: Inputs): void {
+  const A = r.A, B = r.B, kgh = (m: number) => num(m * 3600, m * 3600 < 100 ? 1 : 0);
+  setK('q', kW(r.Q));
+  setK('m', `${kgh(A.m)}<span class="ku"> ${t('u.kgh')}</span>` + ks(`B ${kgh(B.m)} ${t('u.kgh')}`));
+  setK('out', `${num(A.tOut, 1)}<span class="ku"> °C</span>` + (Number.isFinite(A.sc) ? ks(`${t('k.sc')} ${num(A.sc, 1)} K`) : ks(`${t('k.x')} ${num(A.xOut, 3)}`)));
+  setK('air', `${num(B.tOut, 1)}<span class="ku"> °C</span>` + ks(`${t('k.sh')} ${num(B.sh, 1)} K · ${B.xIn < 0 ? t('k.liqin') : `x in ${num(B.xIn, 2)}`}`));
+  const dts = (s: CascSide) => ks(`${t('k.dts')} ${num(s.dTsat, 2)} K` + (s.glide > 0.05 ? ` · ${t('k.glide')} ${num(s.glide, 1)} K` : ''));
+  setK('dp', `${num(A.dp / 1e3, 2)}<span class="ku"> ${t('u.kPa')}</span>` + dts(A));
+  setK('dpa', `${num(B.dp / 1e3, 2)}<span class="ku"> ${t('u.kPa')}</span>` + dts(B));
+  setK('vf', `${num(r.U, 0)}<span class="ku"> W/(m²K)</span>` + ks(`ΔT ${num(r.lmtd, 2)} K · ${t('k.cs.pinch')} ${num(r.pinch, 2)} K`));
+  setK('ch', `${num(A.charge, A.charge < 1 ? 3 : 2)}<span class="ku"> ${t('u.kg')}</span>` + ks(`B ${num(B.charge, B.charge < 1 ? 3 : 2)} ${t('u.kg')}`));
+  setK('cond', `${num(r.a.A, 2)}<span class="ku"> ${t('u.m2')}</span>` + ks(`${i.plN} ${t('pl.plates')}`));
+  setMini(`${num(r.Q / 1e3, r.Q < 1e4 ? 2 : 1)} ${t('u.kW')}`, `${num(A.tOut, 1)} °C`);
+  const list = warnList(r.warn);
+  status(list.length ? 'warn' : 'ok', `${t('st.ok')} ${num(lastMs / 1000, 1)} s` + (list.length ? ` · ${t('st.warn')}` : ''), list);
   pane();
 }
 function renderShell(r: ShellResult, i: Inputs): void {
@@ -608,13 +894,24 @@ function renderShell(r: ShellResult, i: Inputs): void {
   setK('cond', `${num(r.a.Ao, 2)}<span class="ku"> ${t('u.m2')}</span>` + ks(`${i.stNt} ${t('st.tubes')} · ${i.stNp} ${t(i.stNp === 1 ? 'st.pass1' : i.stNp < 5 ? 'st.pass2' : 'st.passes')}`));
   setMini(`${num(Q / 1e3, Q < 1e4 ? 2 : 1)} ${t('u.kW')}`, `${num(R.tOut, 1)} °C`);
   const list = warnList(r.warn);
-  const ms = performance.now() - t0;
+  const ms = lastMs;
   status(list.length ? 'warn' : 'ok', `${t('st.ok')} ${num(ms / 1000, 1)} s` + (list.length ? ` · ${t('st.warn')}` : ''), list);
   pane();
 }
 function pane(): void {
   const r0 = last, i = lastInp; const p = $('pane');
   if (!r0 || !i || !r0.ok) return;
+  if (st.tab === 'rev' && i.hx !== 'dry') { p.innerHTML = revPane(r0 as AnyRes & { rev?: AnyRes }, i); return; }
+  if (i.hx === 'plate' && i.kind === 'casc') {
+    const r = r0 as CascResult, ci = toCascade(i);
+    const fake = { a: r.a, ref: { tIn: r.A.tIn, tOut: r.A.tOut }, sec: { tIn: r.B.tIn, tOut: r.B.tOut } } as unknown as PlateResult;
+    const fi = { geom: ci.geom, kind: 'cond', arrangement: 'counter' } as unknown as PlateInput;
+    if (st.tab === 'scheme') p.innerHTML = plateSvg(fake, fi, window.matchMedia('(max-width: 600px)').matches, refName(i), refName({ ...i, fluid: i.csFluid })) + cascTable(r);
+    else if (st.tab === 'prof') p.innerHTML = cascProfiles(r, ci);
+    else if (st.tab === 'geo') p.innerHTML = plateGeo(fake, fi);
+    else p.innerHTML = cascMeth() + licences();
+    return;
+  }
   if (i.hx === 'plate') {
     const r = r0 as PlateResult, pi = toPlate(i);
     const nm = (v: string) => [...REFRIGERANTS, ...LIQUIDS].find(x => x[0] === v)?.[1] ?? v;
@@ -623,6 +920,16 @@ function pane(): void {
     else if (st.tab === 'prof') p.innerHTML = plateProfiles(r, pi);
     else if (st.tab === 'geo') p.innerHTML = plateGeo(r, pi);
     else p.innerHTML = plateMeth() + licences();
+    return;
+  }
+  if (i.hx === 'dry') {
+    const r = r0 as DryerResult, d = toDryer(i);
+    const fake = (c: CoilResult, n: 1 | 2): Inputs => ({ ...i, kind: d.mode === 'water' ? 'liq' : n === 1 ? 'evap' : d.ref?.hx === 'gc' ? 'gc' : 'cond', Nr: n === 1 ? i.Nr : i.dyNr2, Nc: n === 1 ? i.Nc : i.dyNc2, Fp: n === 1 ? i.Fp : i.dyFp2 });
+    if (st.tab === 'scheme') p.innerHTML = dryScheme(r, d);
+    else if (st.tab === 'c1' || st.tab === 'c2') {
+      const n = st.tab === 'c1' ? 1 : 2, c = (n === 1 ? r.c1 : r.c2)!, fi = fake(c, n);
+      p.innerHTML = `<h3>${t('dy.coil' + n)}</h3>` + geoTab(c, fi) + tubeTable(c, fi) + profilePlots(c, n === 1 ? toCore(fi) : { ...toCore(fi), geom: d.g2 });
+    } else p.innerHTML = dryMeth() + licences();
     return;
   }
   if (i.hx === 'shell') {
@@ -636,10 +943,17 @@ function pane(): void {
     return;
   }
   const r = r0 as CoilResult;
-  if (st.tab === 'scheme') p.innerHTML = coilSvg(r, toCore(i), window.matchMedia('(max-width: 600px)').matches) + tubeTable(r, i);
-  else if (st.tab === 'prof') p.innerHTML = profilePlots(r, toCore(i));
+  if (st.tab === 'frost') {
+    if (!frostOn(i)) { p.innerHTML = `<p class="msg">${t('fr.only')}</p>`; return; }
+    frostReq(i);
+    p.innerHTML = frRes ? frostPane(frRes, frT0, (e: string) => errText(e), warnList) : `<p class="msg">${t('fr.busy')}</p>`;
+    return;
+  }
+  const ci = subOn(i) ? { ...toCore(i), geom: { ...toCore(i).geom, Nc: i.Nc / Math.round(i.subK) }, merge: { k: Math.round(i.subK), n1: Math.round(i.subN1) } } : toCore(i);
+  if (st.tab === 'scheme') p.innerHTML = coilSvg(r, ci, window.matchMedia('(max-width: 600px)').matches) + ((r as SubResult).sub ? subTable(r as SubResult, i.Nr, i.Nt, i.tgt === 'm') : '') + tubeTable(r, i);
+  else if (st.tab === 'prof') p.innerHTML = profilePlots(r, ci);
   else if (st.tab === 'geo') p.innerHTML = geoTab(r, i);
-  else p.innerHTML = methTab() + licences();
+  else p.innerHTML = (subOn(i) ? subMeth() : '') + methTab() + licences();
 }
 function tubeTable(r: CoilResult, i: Inputs): string {
   const tp = i.kind !== 'liq' && i.kind !== 'gc';
@@ -654,7 +968,7 @@ function geoTab(r: CoilResult, i: Inputs): string {
   const g = `<table class="kvt">${kv('geo.face', `${num(a.H * 1e3, 0)} × ${num(i.L, 0)} ${t('u.mm')}`)}${kv('geo.depth', `${num(a.depth * 1e3, 1)} ${t('u.mm')}`)}${kv('geo.Afr', `${num(a.Afr, 3)} ${t('u.m2')}`)}`
     + kv('geo.Ao', `${num(a.Ao, 2)} ${t('u.m2')}`) + kv('geo.Af', `${num(a.Af, 2)} ${t('u.m2')} (${num(a.finShare * 100, 1)} %)`) + kv('geo.Ai', `${num(a.Ai, 3)} ${t('u.m2')}`) + kv('geo.ratio', num(a.Ao / a.Ai, 1))
     + kv('geo.Dc', `${num(a.Dc * 1e3, 2)} ${t('u.mm')}`) + kv('geo.Dh', `${num(a.Dh * 1e3, 2)} ${t('u.mm')}`) + kv('geo.sigma', num(a.sigma, 3)) + kv('geo.fpi', num(25.4 / i.Fp, 1))
-    + kv('geo.Vi', `${num(a.Vi * 1e3, 2)} л`) + kv('geo.tubes', `${a.tubes} / ${num(a.tubesPerCircuit, 0)}`) + kv('geo.mass', `${num(a.mFin, 1)} / ${num(a.mTube, 1)} ${t('u.kg')}`) + '</table>';
+    + kv('geo.Vi', `${num(a.Vi * 1e3, 2)} л`) + (subOn(i) ? kv('geo.tubesM', `${a.tubes} / ${num(a.tubesPerCircuit, 0)} = ${num(i.subK, 0)} × ${num(i.subN1, 0)} + ${num(a.tubesPerCircuit - i.subK * i.subN1, 0)}`) : kv('geo.tubes', `${a.tubes} / ${num(a.tubesPerCircuit, 0)}`)) + kv('geo.mass', `${num(a.mFin, 1)} / ${num(a.mTube, 1)} ${t('u.kg')}`) + '</table>';
   const air = `<table class="kvt">${kv('air.m', `${num(A.mDry * 3600, 0)} ${t('u.kgh')}`)}${kv('air.vmax', `${num(A.vMax, 2)} ${t('u.ms')}`)}${kv('air.Re', num(A.Re, 0))}${kv('air.j', num(A.j, 4))}${kv('air.f', num(A.f, 4))}`
     + kv('air.ho', `${num(A.ho, 1)} W/(m²K)`) + kv('air.etaF', num(A.etaF, 3)) + kv('air.eta0', num(A.eta0, 3)) + kv('air.dew', `${num(A.tDewIn, 1)} °C`)
     + (i.kind === 'evap' || i.kind === 'liq' ? kv('air.wet', `${num(r.wetShare * 100, 0)} %`) : '') + '</table>';
@@ -672,12 +986,63 @@ function licences(): string {
   const L = (u: string, e: string) => (st.lang === 'en' ? e : u);
   return `<div class="meth"><details class="lic"><summary>${L('Ліцензії стороннього ПЗ (CoolProp, шрифт IBM Plex Sans)', 'Third-party licences (CoolProp, IBM Plex Sans font)')}</summary><pre>${esc(txt)}</pre></details></div>`;
 }
+/** both duties of a reversible exchanger side by side */
+function revPane(r: AnyRes & { rev?: AnyRes }, i: Inputs): string {
+  if (!revOn(i)) return `<p class="msg">${t('rv.off')}</p>`;
+  const R = r.rev;
+  if (!R) return `<p class="msg">${t('st.calc')}</p>`;
+  const i2 = revInputs(i);
+  type C = { ok: boolean; err?: string; warn: string[]; m: number; Q: number; ref: { tOut: number; sh: number; sc: number; xOut: number; phOut: string; dp: number; charge: number; tSatIn: number; tSatOut: number } };
+  const a = r as unknown as C, b = R as unknown as C;
+  const sec = (x: AnyRes, ii: Inputs) => ii.hx === 'air' ? { tIn: ii.airT, tOut: (x as CoilResult).air.tOut, dp: (x as CoilResult).air.dp, u: t('u.Pa'), d: 0 } : { tIn: ii.sT, tOut: (x as PlateResult).sec.tOut, dp: (x as PlateResult).sec.dp / 1e3, u: t('u.kPa'), d: 1 };
+  const arrOf = (ii: Inputs) => (ii.hx === 'air' ? ii.arr : ii.hx === 'plate' ? ii.plArr : ii.stArr);
+  const outS = (x: C) => Number.isFinite(x.ref.sh) ? `${t('k.sh')} ${num(x.ref.sh, 1)} K` : Number.isFinite(x.ref.sc) ? `${t('k.sc')} ${num(x.ref.sc, 1)} K` : x.ref.phOut === 'tp' ? `x ${num(x.ref.xOut, 3)}` : '';
+  const col = (x: C, ii: Inputs): Record<string, string> => {
+    if (!x.ok) return { err: errText(x.err ?? 'err.calc') };
+    const s2 = sec(x as unknown as AnyRes, ii);
+    return {
+      kind: t('kind.' + ii.kind), arr: t('arr.' + arrOf(ii)), tsat: `${num(ii.kind === 'evap' ? ii.te : ii.tc, 1)} °C`,
+      sin: `${num(s2.tIn, 1)} → ${num(s2.tOut, 1)} °C`, Q: kW(Math.abs(x.Q)), m: `${num(x.m * 3600, 1)} ${t('u.kgh')}`,
+      out: `${num(x.ref.tOut, 1)} °C · ${outS(x)}`, dp: `${num(x.ref.dp / 1e3, 1)} ${t('u.kPa')} · ${t('k.dts')} ${num(Math.abs(x.ref.tSatIn - x.ref.tSatOut), 2)} K`,
+      dps: `${num(s2.dp, s2.d)} ${s2.u}`, ch: `${num(x.ref.charge, 3)} ${t('u.kg')}`,
+    };
+  };
+  const A = col(a, i), B = col(b, i2);
+  const keys: [string, string][] = [['kind', 'rv.kind'], ['arr', 'f.arr'], ['tsat', 'rv.tsat'], ['sin', i.hx === 'air' ? 'rv.air' : 'rv.sec'], ['Q', 'sb.Q'], ['m', 'sb.m'], ['out', 'sb.out'], ['dp', 'sb.dp'], ['dps', i.hx === 'air' ? 'k.dpa' : 'rv.dps'], ['ch', 'sb.ch']];
+  let h = `<h3>${t('rv.h')}</h3>` + (subOn(i) ? `<p class="note warnc">${t('rv.sub').replace('{n}', String(i.Nc))}</p>` : '') + `<div class="tw"><table class="tt sbt"><thead><tr><th></th><th>${t('rv.m1')}</th><th>${t('rv.m2')}</th></tr></thead><tbody>`;
+  if (B.err) h += keys.map(([k, l]) => `<tr><th>${t(l)}</th><td>${A[k] ?? ''}</td><td>${k === 'kind' ? t('kind.' + i2.kind) + ' — ' + B.err : ''}</td></tr>`).join('');
+  else h += keys.map(([k, l]) => `<tr><th>${t(l)}</th><td>${A[k] ?? ''}</td><td>${B[k] ?? ''}</td></tr>`).join('');
+  h += '</tbody></table></div>';
+  if (a.ok && b.ok) {
+    const dc = b.ref.charge - a.ref.charge;
+    h += `<p class="note">${t('rv.note').replace('{dc}', (dc >= 0 ? '+' : '−') + num(Math.abs(dc), 3)).replace('{arr}', t('arr.' + arrOf(i2)))}</p>`;
+    if (arrOf(i2) === 'parallel') h += `<p class="note">${t(i2.kind === 'evap' ? 'rv.parE' : 'rv.parC')}</p>`;
+    const wl = warnList(b.warn);
+    if (wl.length) h += `<p class="note"><b>${t('rv.m2')}:</b> ${wl.join('; ')}</p>`;
+  }
+  return h;
+}
+function subMeth(): string {
+  const L = (a: string, b: string) => (st.lang === 'uk' ? a : b);
+  return `<div class="meth"><h3>${L('Топологія «k в 1»', '"k to 1" circuiting')}</h3>`
+    + `<p>${L('k газових гілок ідуть паралельно через перші труби контуру (у протитоку — ряди з боку виходу повітря), кожна з 1/k витрати; після n1 труб гілки зливаються в один шлях, який доконденсовує й переохолоджує рідину в решті труб (ряди з боку входу повітря, найхолодніше повітря). Злиття тримає масову швидкість і коефіцієнт у трубі там, де пара вже здебільшого сконденсувалась і швидкість у звичайному контурі падає. Гілки рахуються «труба за трубою» від одного стану, на злитті їхні потоки змішуються (ентальпія й тиск середні). Для порівняння той самий апарат з усіма контурами без злиття рахується при тому ж переохолодженні. Колектор злиття та нерівномірність між гілками не моделюються.', 'k gas branches run in parallel through the first tubes of the circuit (in counter flow, the rows at the air outlet), each with 1/k of the flow; after n1 tubes they merge into one path that finishes condensing and subcools the liquid in the remaining tubes (the rows at the air inlet, coldest air). Merging keeps the mass flux and the in-tube coefficient up where the vapour has mostly condensed and the velocity of a plain circuit drops. The branches are solved tube by tube from the same state; at the merge their flows mix (mean enthalpy and pressure). For comparison the same coil with all circuits unmerged is solved at the same subcooling. The merge fitting and maldistribution between branches are not modelled.')}</p></div>`;
+}
+function dryMeth(): string {
+  const L = (a: string, b: string) => (st.lang === 'uk' ? a : b);
+  return `<div class="meth"><h3>${L('Осушувач', 'Dryer')}</h3>`
+    + `<p>${L('Два оребрені теплообмінники послідовно на одному потоці повітря; кожен рахується тією ж моделлю «труба за трубою», що й окремий повітряний ТО (див. вкладки ТО 1 і ТО 2). Повітря на вході ТО 2 — повітря на виході ТО 1 (та сама масова витрата).', 'Two finned coils in series on one air stream; each is solved by the same tube-by-tube model as a single air coil (see the Coil 1 and Coil 2 tabs). Air entering coil 2 is the air leaving coil 1 (same mass flow).')}</p>`
+    + `<p>${L('Холодильний контур: випарник (ТО 1) з перегрівом на виході, компресор з ізоентропним ККД від стану на виході випарника до тиску конденсації, конденсатор (ТО 2) з переохолодженням. Частка φ витрати холодоагенту конденсується в повітряному ТО 2 (решта — у зовнішньому конденсаторі, якщо φ < 100 %). t конденсації знаходиться з балансу: витрата, яку бере повітряний конденсатор при заданому переохолодженні, дорівнює φ × витрата випарника; рідина перед ТРВ — та, що виходить з повітряного конденсатора (з урахуванням його втрати тиску), тому Q1 + P = Q2 + Qзовн. Втрати тиску в трубопроводах, тепловтрати компресора й корпусу не враховано. SMER — кг вологи на кВт·год роботи компресора (без вентилятора).', 'Refrigerant circuit: evaporator (coil 1) with outlet superheat, compressor with isentropic efficiency from the evaporator outlet to the condensing pressure, condenser (coil 2) with subcooling. A share φ of the refrigerant flow condenses in air coil 2 (the rest in an outside condenser when φ < 100 %). The condensing t comes from the balance: the flow the air condenser takes at the given subcooling equals φ × the evaporator flow; the liquid before the valve is the liquid leaving the air condenser (after its pressure drop), so Q1 + P = Q2 + Qout. Line pressure drops, compressor and casing heat losses are not counted. SMER: kg of water per kWh of compressor work (fan not included).')}</p>`
+    + `<p>${L('Газоохолоджувач (ТО 2 замість конденсатора, будь-який чистий холодоагент вище критичного тиску, напр. R744): тиск і t газу на вході задаються вручну, компресор не моделюється, COP не рахується. Витрата газу = φ × витрата випарника; ентальпія на виході газоохолоджувача йде на вхід випарника; корінь цієї ентальпії знаходиться січними (з вилкою). Якщо ентальпія на виході зростає без меж до точки роси випарника, балансу немає (замалий ТО 2 або забагато в повітря). Частка 1 − φ віддає тепло назовні з тим самим станом на виході. Суміші в газоохолоджувачі не рахуються.', 'Gas cooler (coil 2 instead of the condenser, any pure refrigerant above its critical pressure, e.g. R744): the gas pressure and inlet t are given by hand, no compressor model, no COP. Gas flow = φ × the evaporator flow; the gas-cooler outlet enthalpy goes to the evaporator inlet; that enthalpy is found by secant steps (with a bracket). If the outlet enthalpy runs away to the evaporator dew point there is no balance (coil 2 too small or too much to the air). The share 1 − φ rejects its heat outside with the same outlet state. Mixtures are not computed as gas coolers.')}</p>`
+    + `<p>${L('Вода: охолоджувач (ТО 1) на холодній рідині з заданою витратою, нагрівач (ТО 2) на теплій рідині з заданою витратою або з витратою, підібраною під t повітря на виході.', 'Water: cooler (coil 1) on cold liquid at the given flow, heater (coil 2) on warm liquid at the given flow or at the flow found for the air outlet t.')}</p></div>`;
+}
 function methTab(): string {
   const uk = st.lang === 'uk';
   const L = (a: string, b: string) => (uk ? a : b);
   return `<div class="meth">`
     + `<h3>${L('Модель', 'Model')}</h3><p>${L('Розрахунок «труба за трубою»: контури однакові, кожен обслуговує смугу з Nt/Nc труб у кожному ряду й проходить ряди по черзі (протиток: робоче тіло входить у ряд на виході повітря). Кожна труба поділена на ділянки; ділянка — малий перехресний теплообмінник (повітря не змішується, робоче тіло змішується), ε-NTU. Повітря між рядами змішується в межах смуги свого контуру на кожній позиції вздовж труби. Ділянка, де робоче тіло переходить межу фаз, ділиться на межі. Зв’язок рядів і тиск на вході уточнюються проходами до збіжності.', 'Tube-by-tube: identical circuits, each serving a band of Nt/Nc tubes in every row and passing the rows one after another (counter flow: the fluid enters the row at the air outlet). Every tube is cut into segments; a segment is a small cross-flow exchanger (air unmixed, tube fluid mixed), ε-NTU. Air leaving a row mixes within the band of its circuit at each position along the tube. A segment where the fluid crosses a phase boundary is split there. Row coupling and inlet pressure are iterated to convergence.')}</p>`
-    + `<p>${L('Мокра поверхня — ентальпійний метод Braun, Klein, Mitchell (1989) з вологим ККД ребра за Threlkeld; ділянка вважається мокрою, якщо так виходить більше тепла, ніж для сухої. Іній, вентилятор, нерівномірність повітря і колектори не моделюються.', 'Wet surface: enthalpy method of Braun, Klein, Mitchell (1989) with Threlkeld wet fin efficiency; a segment is wet when that gives more heat than the dry form. Frost, the fan, air maldistribution and headers are not modelled.')}</p>`
+    + `<p>${L('Мокра поверхня — ентальпійний метод Braun, Klein, Mitchell (1989) з вологим ККД ребра за Threlkeld; ділянка вважається мокрою, якщо так виходить більше тепла, ніж для сухої. Іній — на окремій вкладці (намерзання в часі й відтавання); у цьому розрахунку апарат чистий. Нерівномірність повітря і колектори не моделюються.', 'Wet surface: enthalpy method of Braun, Klein, Mitchell (1989) with Threlkeld wet fin efficiency; a segment is wet when that gives more heat than the dry form. Frost is on its own tab (frosting in time and defrost); this calculation is for the clean coil. Air maldistribution and headers are not modelled.')}</p>`
+    + `<p>${L('Розводка: «по рядах» — контур проходить ряд за рядом; «переплетена» (interlaced, cross-counterflow) — ряди беруться групами по w (у протитоку від виходу повітря), і в межах групи контур на кожному кроці по висоті перетинає всі w рядів (для w = 2 — зигзаг ряд a, ряд b, ряд a …). Так кожен ряд групи несе холодоагент усіх стадій, і різниця температур та іній по глибині вирівнюються. Модель змішує повітря в межах смуги контуру в кожному ряду, тому показує ефект по глибині (ряди), а не по висоті.', 'Circuiting: "by rows" fills one row after another; "interlaced" (cross-counterflow) takes the rows in groups of w (from the air outlet in counter flow) and within a group crosses all w rows at each height step (for w = 2 a zigzag: row a, row b, row a …). Every row of the group then carries refrigerant of every stage, which evens the temperature difference and the frost over the depth. The model mixes the air within a circuit\'s band in each row, so it shows the effect over the depth (rows), not over the height.')}</p>`
+    + `<p>${L('Ціль на виході випарника: перегрів, ступінь сухості x (затоплений / насосний режим без перегріву; для сумішей — ентальпійна x = (h − h′)/(h″ − h′) при тиску на виході) або витрата. te — точка роси на виході, тож при меншій x більша витрата піднімає тиск і t кипіння на вході.', 'Evaporator outlet target: superheat, quality x (flooded / pumped operation without superheat; for blends the enthalpy quality x = (h − h′)/(h″ − h′) at the outlet pressure) or flow. te is the dew point at the outlet, so a lower x means more flow, which lifts the inlet pressure and boiling t.')}</p>`
     + `<h3>${L('Повітряна сторона', 'Air side')}</h3><ul>`
     + `<li>${L('Гладке ребро', 'Plain fin')}: Wang C.C., Chi K.Y., Chang C.J. (2000) Int. J. Heat Mass Transfer 43:2693–2700 (j, f).</li>`
     + `<li>${L('Жалюзі', 'Louver')}: Wang C.C., Lee C.J., Chang C.T., Lin S.P. (1999) Int. J. Heat Mass Transfer 42:1945–1956 (j, f).</li>`
@@ -696,8 +1061,12 @@ function methTab(): string {
 }
 function csv(): void {
   const r0 = last, i = lastInp; if (!r0 || !i || !r0.ok) return;
+  if (i.hx === 'plate' && i.kind === 'casc') { download(cascCsv(r0 as CascResult), 'plate-cascade-profile.csv'); return; }
   if (i.hx === 'plate') { download(plateCsv(r0 as PlateResult), 'plate-profile.csv'); return; }
   if (i.hx === 'shell') { download(shellCsv(r0 as ShellResult), 'shell-tube-profile.csv'); return; }
+  if (i.hx === 'dry') { download(dryCsv(r0 as DryerResult), 'air-dryer.csv'); return; }
+  if (subOn(i)) { download(subCsv(r0 as SubResult), 'air-condenser-subcooler.csv'); return; }
+  if (st.tab === 'frost' && frRes?.ok) { download(frostCsv(frRes), 'air-coil-frost.csv'); return; }
   const r = r0 as CoilResult;
   const rows = [['n', 'row', 't_in_C', 't_out_C', 'x_in', 'x_out', 'p_out_bar', 'Q_W', 't_air_in_C', 't_air_out_C', 'alpha_in_W_m2K', 'wet_share']];
   for (const u of r.tubes) rows.push([u.idx + 1, u.row + 1, u.tIn, u.tOut, u.xIn, u.xOut, u.pOut / 1e5, u.Q, u.tAirIn, u.tAirOut, u.hi, u.wetShare].map(v => String(typeof v === 'number' ? +v.toPrecision(6) : v)));
@@ -711,14 +1080,32 @@ function download(rows: string[][], name: string): void {
 // ---------------------------------------------------------------- events
 /** the inputs that mean different things for each duty (inlet t of gas or liquid, outlet t, pressure, target, fluid,
  *  side B) are kept per duty: a switch restores what the duty had, or its own defaults the first time */
-type KindVals = Pick<Inputs, 'fluid' | 'glyc' | 'tIn' | 'tOut' | 'pIn' | 'tgt' | 'mKgH' | 'sT'>;
-const KIND_KEYS: (keyof KindVals)[] = ['fluid', 'glyc', 'tIn', 'tOut', 'pIn', 'tgt', 'mKgH', 'sT'];
-function switchKind(k: Kind): void {
+type KindVals = Pick<Inputs, 'fluid' | 'glyc' | 'tIn' | 'tOut' | 'pIn' | 'tgt' | 'mKgH' | 'sT' | 'tc' | 'sc'>;
+const KIND_KEYS: (keyof KindVals)[] = ['fluid', 'glyc', 'tIn', 'tOut', 'pIn', 'tgt', 'mKgH', 'sT', 'tc', 'sc'];
+function setHx(h: Hx): void {
+  if (h === st.inp.hx) return;
+  if (h !== 'plate' && st.inp.kind === 'casc') switchKind('cond');
+  if (st.inp.kind === 'casc' && st.tab === 'rev') st.tab = 'scheme';
+  st.inp.hx = h; if (st.inp.kind === 'liq' && !LIQUIDS.some(l => l[0] === st.inp.fluid)) st.inp.fluid = 'Water';
+  if (h === 'dry') { if (st.inp.kind !== 'evap') switchKind('evap'); if (st.tab === 'prof' || st.tab === 'geo' || st.tab === 'frost') st.tab = 'scheme'; }
+  else if (st.tab === 'c1' || st.tab === 'c2') st.tab = 'scheme';
+  if (!tabsOf(st.inp).includes(st.tab)) st.tab = 'scheme';
+  last = null; errFn = null; bad.clear(); shell(); save(); calc();
+}
+function switchKind(k: UKind): void {
   const i = st.inp, mem = (i.byKind ??= {});
   const cur: Record<string, unknown> = {}; for (const key of KIND_KEYS) cur[key] = i[key];
   mem[i.kind] = cur as KindVals;
+  const prev = i.kind;
   i.kind = k;
   const back = mem[k];
+  // the cascade's low-stage conditions (tc, sc, fluid) do not carry over to the other duties
+  if (prev === 'casc' && back?.tc === undefined) {
+    // the values the other duties had before the cascade (a state saved by 0.1.6 kept tc and sc for all duties)
+    const o = (Object.keys(mem) as UKind[]).filter(x => x !== 'casc').map(x => mem[x]).find(v => v && v.tc !== undefined);
+    i.tc = o?.tc ?? DEFAULTS.tc; i.sc = o?.sc ?? DEFAULTS.sc;
+    if (!back) { i.fluid = DEFAULTS.fluid; i.tIn = DEFAULTS.tIn; }
+  }
   if (back) Object.assign(i, back);
   else {
     const isRef = (f: string) => REFRIGERANTS.some(l => l[0] === f) || BLENDS.some(b => b.id === f) || f === 'mix';
@@ -727,7 +1114,9 @@ function switchKind(k: Kind): void {
     if (k === 'cond') { i.tIn = Math.max(i.tc + 30, 60); if (i.sT >= i.tc - 5) i.sT = 30; }
     if (k === 'gc') { i.fluid = 'CarbonDioxide'; i.pIn = 90; i.tIn = 110; i.tOut = 35; if (i.sT > 30) i.sT = 25; }
     if (k === 'evap') { if (i.sT <= i.te + 3) i.sT = 12; }
+    if (k === 'casc') { i.fluid = 'CarbonDioxide'; i.tc = -5; i.tIn = 40; i.sc = 2; }
   }
+  if (!tabsOf(i).includes(st.tab)) st.tab = 'scheme';
   if (!TGTS[k].includes(i.tgt)) i.tgt = TGTS[k][0];
 }
 /** the field of a numeric input */
@@ -743,25 +1132,33 @@ function bind(): void {
     if (b.id === 'btn-rail') { railOpen(true); return; }
     if (b.id === 'btn-rclose') { railOpen(false); return; }
     if (b.id === 'btn-more') { menuOpen(!document.getElementById('menu')?.classList.contains('open')); return; }
-    if (b.dataset.hx) {
-      const h = b.dataset.hx as Hx; if (h === st.inp.hx) return;
-      st.inp.hx = h; if (st.inp.kind === 'liq' && !LIQUIDS.some(l => l[0] === st.inp.fluid)) st.inp.fluid = 'Water';
-      last = null; errFn = null; bad.clear(); shell(); save(); calc(); return;
-    }
     if (b.dataset.kind) {
-      const k = b.dataset.kind as Kind; if (k === st.inp.kind) return;
+      const k = b.dataset.kind as UKind; if (k === st.inp.kind) return;
+      const cs = k === 'casc' || st.inp.kind === 'casc';
       switchKind(k);
+      // the cascade has its own readings and tabs
+      if (cs) { last = null; errFn = null; bad.clear(); shell(); save(); calc(); return; }
       bad.clear(); refreshRail(); save(); calc(); return;
     }
-    if (b.dataset.seg) { (st.inp as unknown as Record<string, string>)[b.dataset.seg] = b.dataset.val!; refreshRail(); save(); calc(); return; }
+    if (b.dataset.seg) {
+      (st.inp as unknown as Record<string, string>)[b.dataset.seg] = b.dataset.val!;
+      if (b.dataset.seg === 'dfM') st.inp.dfEta = DF_ETA[b.dataset.val!] ?? st.inp.dfEta;
+      if (b.dataset.seg === 'subOn' && b.dataset.val === 'on') subFit(st.inp);
+      refreshRail(); save(); calc(); return;
+    }
     if (b.dataset.tab) { st.tab = b.dataset.tab; document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', String((x as HTMLElement).dataset.tab === st.tab))); save(); pane(); return; }
     if (b.dataset.lang) { st.lang = b.dataset.lang as Lang; setLang(st.lang); document.documentElement.lang = st.lang; shell(); save(); render(); return; }
     if (b.dataset.themeSet) { st.theme = b.dataset.themeSet as Theme; applyTheme(); document.querySelectorAll('[data-theme-set]').forEach(x => x.setAttribute('aria-pressed', String((x as HTMLElement).dataset.themeSet === st.theme))); save(); return; }
     if (b.id === 'btn-reset') { st.inp = clone(DEFAULTS); bad.clear(); last = null; errFn = null; shell(); save(); calc(); return; }
     if (b.id === 'btn-csv') { csv(); return; }
+    if (b.id === 'btn-duty') { (document.getElementById('duty-file') as HTMLInputElement | null)?.click(); return; }
+    if (b.id === 'duty-close') { st.duty = undefined; st.dutyN = undefined; save(); dutyShow(); return; }
+    if (b.id === 'duty-apply' && st.duty) { takeDuty(st.duty); shell(); save(); calc(); dutyShow(); return; }
   });
   document.addEventListener('change', e => {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
+    if (el.dataset.hxs) { setHx(el.value as Hx); dutyShow(); return; }
+    if (el.id === 'duty-file') { const f = (el as HTMLInputElement).files?.[0]; (el as HTMLInputElement).value = ''; if (f) dutyFromFile(f); return; }
     if (el.dataset.k) {
       const k = el.dataset.k as keyof Inputs, v = parseFloat(el.value.replace(',', '.'));
       const f = fieldOf(k);
@@ -790,6 +1187,18 @@ function bind(): void {
       const n = +el.dataset.mixw, v = parseFloat(el.value.replace(',', '.'));
       if (!Number.isFinite(v)) return;
       st.inp.mixW[n] = v; mixBalance(n);
+      refreshRail(); save(); calc(); return;
+    }
+    if (el.dataset.cfl || el.dataset.hfl) {
+      const c = !!el.dataset.cfl, f = liqOf(el.value)?.frac;
+      if (c) { st.inp.dyCF = el.value; if (f && (st.inp.dyCGlyc < f[0] || st.inp.dyCGlyc > f[1])) st.inp.dyCGlyc = f[2]; }
+      else { st.inp.dyHF = el.value; if (f && (st.inp.dyHGlyc < f[0] || st.inp.dyHGlyc > f[1])) st.inp.dyHGlyc = f[2]; }
+      refreshRail(); save(); calc(); return;
+    }
+    if (el.dataset.bfl) { st.inp.csFluid = el.value; refreshRail(); save(); calc(); return; }
+    if (el.dataset.gfl) {
+      st.inp.dfGly = el.value; const f = liqOf(el.value)?.frac;
+      if (f && (st.inp.dfGlyc < f[0] || st.inp.dfGlyc > f[1])) st.inp.dfGlyc = f[2];
       refreshRail(); save(); calc(); return;
     }
     if (el.dataset.sfl) {
@@ -827,8 +1236,16 @@ function bind(): void {
 if (typeof document === 'undefined') workerMain();
 else {
   setLang(st.lang); document.documentElement.lang = st.lang; applyTheme();
-  shell(); bind();
+  let hashErr = '';
+  try {
+    const p = packetFromHash(location.hash);
+    if (p) { takeDuty(p); save(); }
+    else if (/[#&]hthp=/.test(location.hash)) hashErr = 'hd.bad';
+  } catch (e) { hashErr = String((e as Error)?.message ?? e).startsWith('hd.') ? String((e as Error).message) : 'hd.bad'; }
+  // the duty is taken once: a reload does not take it again over later changes
+  if (/[#&]hthp=/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
+  shell(); bind(); dutyShow();
   status('busy', t('st.load'));
-  void startEngine().then(calc, err => status('err', esc(String(err))));
+  void startEngine().then(() => { calc(); if (hashErr) status('err', t(hashErr)); }, err => status('err', esc(String(err))));
 }
 export { info };

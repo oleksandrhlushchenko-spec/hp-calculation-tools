@@ -2,6 +2,7 @@
 // (saturation domes of the fluids and the process paths), so the page itself needs no property calls.
 import { solve, fluidOf, type Inputs, type Solved, type Circuit } from './cycle';
 import { TK, type Fluid } from './fluid';
+import { heDuties, type HeDuty, type HeNo } from './heduty';
 
 export interface DPt { p: number; h: number; T: number; s: number }      // T in C
 export interface DomeData { fluid: string; bub: DPt[]; dew: DPt[]; crit: DPt | null }
@@ -13,7 +14,8 @@ export interface DiaData { domes: DomeData[]; paths: PathData[]; iso: IsoLine[] 
  *  pressure below the critical one the saturation temperature and its slope (dew for gas, bubble for liquid) */
 export interface PipeIn { circuit: string; key: string; pt: string; kind: 'suc' | 'gas' | 'dis' | 'liq' | 'dense'; p: number; T: number; rho: number; mu: number; m: number;
   Tsat: number | null; dpdT: number | null }
-export interface CalcOut { s: Solved; dia: DiaData; ms: number; pipe: PipeIn[]; psL: Record<string, number> }
+/** he: the duty of each heat exchanger (same order as s.r.hx) for the HE Calculation tool */
+export interface CalcOut { s: Solved; dia: DiaData; ms: number; pipe: PipeIn[]; psL: Record<string, number>; he: (HeDuty | HeNo)[] }
 
 const DOMES = new Map<string, DomeData>();
 function domeOf(f: Fluid): DomeData {
@@ -149,5 +151,7 @@ export function compute(inp: Inputs): CalcOut {
   if (s.r.ok) for (const c of s.r.circuits) {
     try { const f = fluidOf(c.spec); pipe.push(...pipeIn(c, f)); psL[c.key] = standstill(f, inp, c); } catch { /* no pipe data */ }
   }
-  return { s, dia, ms: Date.now() - t0, pipe, psL };
+  let he: (HeDuty | HeNo)[] = [];
+  try { he = heDuties(inp, s.r); } catch { /* no duties */ }
+  return { s, dia, ms: Date.now() - t0, pipe, psL, he };
 }

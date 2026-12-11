@@ -677,3 +677,31 @@ table.tt th { color: var(--muted); font-weight: 500; }
 .scheme.shell .lbl { fill: var(--muted); font: 12px var(--sans); }
 @media (max-width: 600px) { .pane svg.scheme.shell { min-width: 0; width: 100%; } }
 .lic{margin-top:14px}.lic summary{cursor:pointer;font-weight:600}.lic pre{white-space:pre-wrap;font-size:11px;line-height:1.35;max-height:420px;overflow:auto;padding:8px;border:1px solid var(--line,#ccc);border-radius:6px}
+/* air dryer: the air path through the two coils */
+.scheme.dry { width: 100%; max-width: 760px; height: auto; display: block; margin: 4px 0 12px; }
+.scheme.dry .airline { stroke: var(--src); stroke-width: 2.5; } .scheme.dry .arrowh { fill: var(--src); }
+.scheme.dry .coil-c { fill: color-mix(in srgb, var(--wat) 18%, var(--panel)); stroke: var(--wat); stroke-width: 1.5; }
+.scheme.dry .coil-h { fill: color-mix(in srgb, var(--hp) 18%, var(--panel)); stroke: var(--hp); stroke-width: 1.5; }
+.scheme.dry .dlab { fill: var(--ink); font: 600 13px var(--sans); } .scheme.dry .dsub { fill: var(--muted); font: 12px var(--sans); }
+/* condenser subcooler face */
+.scheme.sub { width: 100%; max-width: 640px; height: auto; display: block; margin: 4px 0 12px; }
+.scheme.sub .band-m { fill: color-mix(in srgb, var(--hp) 10%, var(--panel)); }
+.scheme.sub .band-s { fill: color-mix(in srgb, var(--wat) 14%, var(--panel)); }
+.scheme.sub .tube-m { fill: var(--hp); } .scheme.sub .tube-s { fill: var(--wat); }
+.scheme.sub .airline { stroke: var(--src); stroke-width: 2.5; } .scheme.sub .arrowh { fill: var(--src); }
+.scheme.sub .dlab { fill: var(--ink); font: 600 13px var(--sans); } .scheme.sub .dsub { fill: var(--muted); font: 12px var(--sans); }
+.sbt td { text-align: right; }
+.sysbox select.hxsel { width: 100%; font: 500 14px var(--sans); padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); }
+.tt.sbt tbody th { text-align: left; font-weight: 500; } .tt.sbt thead th { text-align: right; }
+
+/* duty from the HTHP Calculation tool */
+.duty { margin: 0; padding: 6px 10px; border: 1px solid var(--accent); border-radius: 6px; background: var(--panel); font-size: 13px; }
+.duty .dh { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.duty .dh .dsrc { color: var(--muted); font-size: 12px; }
+.duty .dh button { padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2, var(--panel)); }
+.duty .dh button:first-of-type { margin-left: auto; }
+.duty .dl { margin-top: 3px; }
+.duty .dc { margin-top: 3px; font-weight: 600; color: var(--muted); }
+.duty .dc.ok { color: var(--okc, #26794a); }
+.duty .dc.no { color: var(--err); }
+.duty .dn { margin-top: 3px; color: var(--warn); }

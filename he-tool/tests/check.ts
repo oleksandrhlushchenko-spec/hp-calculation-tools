@@ -26,7 +26,7 @@ const cases: [string, CoilInput][] = [
 for (const [n, c] of cases) {
   const t0 = performance.now(); const r = solveCoil(c); const ms = performance.now() - t0;
   if (!r.ok) { ok(n, false, String(r.err)); continue; }
-  const qa = r.air.mDry * (r.air.hIn - r.air.hOut), qr = r.m * (r.ref.hOut - r.ref.hIn);
+  const qa = r.air.mDry * (r.air.hIn - r.air.hOut), qr = r.m * (r.ref.hOut - r.ref.hIn) - (r.Qfus ?? 0);
   // the condensate leaves as water: its enthalpy is not in the air balance (≤ 0.3 % here)
   ok(n + ' energy balance', rel(qa, qr) < 0.005, `air ${(qa / 1e3).toFixed(3)} kW, tube ${(qr / 1e3).toFixed(3)} kW, ${ms.toFixed(0)} ms`);
   if (c.target.by !== 'm') {

@@ -1,7 +1,7 @@
 // Drawings of the results: the coil in section (tubes coloured by the tube-side temperature, the path of one
 // circuit), and the profiles along the circuit.
 import type { CoilResult, CoilInput } from '../core/coil';
-import { circuitOrder } from '../core/coil';
+import { orderOf } from '../core/coil';
 import { t, num } from './i18n';
 import { plot, esc } from './plot';
 
@@ -17,7 +17,7 @@ function tColor(v: number, lo: number, hi: number): string {
 
 export function coilSvg(r: CoilResult, inp: CoilInput, narrow = false): string {
   const g = inp.geom, k = g.Nt / g.Nc;
-  const order = circuitOrder(g, inp.arrangement);
+  const order = orderOf(g, inp);
   // the drawing shows circuit 1 in colour and the next band in grey; the rest of the coil is indicated
   const bands = Math.min(g.Nc, 2), rowsShown = bands * k;
   // a phone gets a narrow drawing: the air and legend lines go under the block, the inlet/outlet labels on two lines
@@ -54,7 +54,13 @@ export function coilSvg(r: CoilResult, inp: CoilInput, narrow = false): string {
   for (let b = 1; b < bands; b++) for (let row = 0; row < g.Nr; row++) for (let i = 0; i < k; i++) o += `<circle class="tg" cx="${cx(row).toFixed(1)}" cy="${cy(row, b * k + i).toFixed(1)}" r="${rad.toFixed(1)}"/>`;
   // circuit 1: path and coloured tubes
   let path = '';
-  order.forEach(([row, pos], ti) => { path += (ti ? 'L' : 'M') + cx(row).toFixed(1) + ' ' + cy(row, pos).toFixed(1); });
+  const pt = (ti: number) => cx(order[ti][0]).toFixed(1) + ' ' + cy(order[ti][0], order[ti][1]).toFixed(1);
+  const mk = inp.merge ? Math.max(1, Math.round(inp.merge.k)) : 1, mS = inp.merge ? mk * Math.round(inp.merge.n1) : 0;
+  if (mS > 0 && mS < order.length) {
+    // k branches (every k-th tube of the first k·n1), joined at the first tube after the merge, then one path
+    for (let b = 0; b < mk; b++) { for (let j = b; j < mS; j += mk) path += (j === b ? 'M' : 'L') + pt(j); path += 'L' + pt(mS); }
+    for (let ti = mS; ti < order.length; ti++) path += (ti === mS ? 'M' : 'L') + pt(ti);
+  } else order.forEach((_, ti) => { path += (ti ? 'L' : 'M') + pt(ti); });
   o += `<path class="cpath" d="${path}"/>`;
   order.forEach(([row, pos], ti) => {
     const u = r.tubes[ti]; if (!u) return;
@@ -72,13 +78,17 @@ export function coilSvg(r: CoilResult, inp: CoilInput, narrow = false): string {
   };
   const [ri, pi] = order[0], [re, pe] = order[order.length - 1];
   o += ioLbl(ri, pi, t('s.in'), r.ref.tIn) + ioLbl(re, pe, t('s.out'), r.ref.tOut);
+  // every branch of a k → 1 merge has its own inlet
+  const kM = inp.merge ? Math.round(inp.merge.k) : 1;
+  for (let b = 1; b < kM && b < order.length; b++) { const [rb, pb] = order[b]; o += ioLbl(rb, pb, t('s.in'), r.ref.tIn); }
   // legend: temperature scale and notes
   const ly = narrow ? H - 40 : H - 18;
   const lx = narrow ? 50 : 60;
   for (let q = 0; q < 40; q++) o += `<rect x="${lx + q * 3}" y="${ly - 8}" width="3.2" height="9" fill="${tColor(lo + (hi - lo) * q / 39, lo, hi)}"/>`;
   o += `<text class="lbl" x="${lx - 6}" y="${ly}" text-anchor="end">${num(lo, 1)}</text><text class="lbl" x="${lx + 126}" y="${ly}">${num(hi, 1)} °C</text>`;
-  o += narrow ? `<text class="lbl" x="${W / 2}" y="${H - 14}" text-anchor="middle">${esc(t('s.c1'))} · ${g.Nc} × ${k} × ${g.Nr}</text>`
-    : `<text class="lbl" x="${lx + 200}" y="${ly}">${esc(t('s.c1'))} · ${g.Nc} × ${k} × ${g.Nr}</text>`;
+  const cap = inp.merge ? `${t('s.c1m').replace('{k}', String(kM))} · ${g.Nc * kM} → ${g.Nc} ${t('sb.circ')}` : `${t('s.c1')} · ${g.Nc} × ${k} × ${g.Nr}`;
+  o += narrow ? `<text class="lbl" x="${W / 2}" y="${H - 14}" text-anchor="middle">${esc(cap)}</text>`
+    : `<text class="lbl" x="${lx + 200}" y="${ly}">${esc(cap)}</text>`;
   if (inp.kind === 'evap' || inp.kind === 'liq') o += `<circle class="tc wet" cx="${W - 110}" cy="${ly - 4}" r="6" fill="var(--panel2)"/><text class="lbl" x="${W - 98}" y="${ly}">${esc(t('s.leg.wet'))}</text>`;
   return o + '</svg>';
 }
