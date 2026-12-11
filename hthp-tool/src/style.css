@@ -480,6 +480,19 @@ table.sel td.why { font-size: 12px; color: var(--muted); white-space: normal; mi
   .cards.hxc svg.plot { min-width: 480px; }
 }
 .cards.hxc { grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); }
+/* the cards of one row share the height of each part (a title of one or two lines), so their plots line up */
+.cards.ra2 .card { display: grid; grid-template-rows: subgrid; grid-row: span 2; row-gap: 2px; }
+.cards.ra5 .card { display: grid; grid-template-rows: subgrid; grid-row: span 5; row-gap: 2px; }
+.cards.ra2 .card > h3, .cards.ra5 .card > h3 { align-self: start; }
+/* a plot opens enlarged in a window on a click */
+.pane svg.plot { cursor: zoom-in; }
+.plotdlg { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); padding: 10px 14px 14px; width: min(1100px, 96vw); max-width: 96vw; max-height: 96vh; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+.plotdlg::backdrop { background: rgba(0,0,0,.45); }
+@media (max-width: 600px) { .plotdlg { overflow: auto; } dialog.plotdlg svg.plot { width: 680px; max-width: none; max-height: none; } }
+.plotdlg .pdh { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.plotdlg .pdh h3 { margin: 4px 0 0; font-size: 16px; }
+.plotdlg .pdh button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); color: var(--ink); font: inherit; cursor: pointer; }
+.plotdlg svg.plot { display: block; width: 100%; height: auto; max-height: calc(96vh - 80px); cursor: zoom-out; }
 .vseg { flex-direction: column; } .vseg button { border-left: 0; border-top: 1px solid var(--line); text-align: left; padding: 6px 10px; } .vseg button:first-child { border-top: 0; }
 .fld.flc select { flex: 1 1 auto; min-width: 0; } .fld.flc input { width: 76px; }
 .fld select { font: inherit; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel2); color: var(--ink); }

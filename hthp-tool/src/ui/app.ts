@@ -496,6 +496,24 @@ function setOpen(): void {
   d.innerHTML = setBody();
   d.showModal();
 }
+/** a plot of the results enlarged in a window, under the title of its card (and of its sub-heading) */
+function plotOpen(svg: SVGSVGElement): void {
+  let d = document.getElementById('plotdlg') as HTMLDialogElement | null;
+  if (!d) {
+    d = document.createElement('dialog'); d.id = 'plotdlg'; d.className = 'plotdlg'; document.body.appendChild(d);
+    // a tap anywhere (the plot, the backdrop, the close button) closes it
+    d.addEventListener('click', () => d!.close());
+  }
+  const card = svg.closest('.card');
+  let sub = '';
+  for (let el = svg.previousElementSibling; el; el = el.previousElementSibling) if (el.tagName === 'H4') { sub = el.innerHTML; break; } else if (el.tagName === 'H3') break;
+  const head = (card?.querySelector('h3')?.innerHTML ?? '') + (sub ? ' · ' + sub : '');
+  const big = svg.cloneNode(true) as SVGSVGElement;
+  big.removeAttribute('style');
+  d.innerHTML = `<div class="pdh"><h3>${head}</h3><button type="button" id="plot-close" aria-label="${esc(t('set.close'))}">✕</button></div>`;
+  d.appendChild(big);
+  d.showModal();
+}
 function selGo(): void {
   if (selRes?.running) { selStop(); return; }
   const id = ++selId, opts = clone(st.sel), inp = clone(st.inp);
@@ -844,7 +862,7 @@ function pane(): void {
     case 'scheme': h = `<div class="zwrap">${scheme(inp, r)}</div>`; break;
     case 'ph': h = perCirc(r, phPlot); break;
     case 'ts': h = perCirc(r, tsPlot); break;
-    case 'hx': h = `<div class="cards hxc">` + r.hx.map(x => `<div class="card"><h3>${esc(hxName(r, x.key))} · ${kW(x.Q)} · ΔT<sub>min</sub> ${num(x.pinch, 2)} K</h3>${hxPlot(r, x)}</div>`).join('') + '</div>'; break;
+    case 'hx': h = `<div class="cards hxc ra2">` + r.hx.map(x => `<div class="card"><h3>${esc(hxName(r, x.key))} · ${kW(x.Q)} · ΔT<sub>min</sub> ${num(x.pinch, 2)} K</h3>${hxPlot(r, x)}</div>`).join('') + '</div>'; break;
     case 'pres': h = presTab(r, inp); break;
     case 'ex': h = exTab(r); break;
     case 'pts': h = ptsTab(r); break;
@@ -876,7 +894,7 @@ function presTab(r: Result, inp: Inputs): string {
     // a chain: each machine has its own optimum at its own source and water temperatures
     if (!s.sweepM) return `<p class="msg muted">${t('pr.chain')}</p>`;
     const lab = `${t('ax.pc')}, ${t('u.bar')}`;
-    return `<p class="note">${t('pr.chainM')}</p><div class="cards hxc">` + r.machines.map((m, k) => {
+    return `<p class="note">${t('pr.chainM')}</p><div class="cards hxc ra5">` + r.machines.map((m, k) => {
       const sw = s.sweepM![k]; if (!sw) return '';
       return `<div class="card"><h3>${esc(circName(r, r.circuits[k].key))} · COP ${num(m.COP, 3)} · ${num(m.pc / 1e5, 2)} ${t('u.bar')}</h3><h4>${t('pr.cop')}</h4>`
         + presPlot(sw.sweep, m.pc, sw.popt, inp.pMax, lab, undefined, undefined, sw.popt !== null ? m.COP : undefined) + `<h4>${t('pr.t2')}</h4>` + t2Plot(sw.sweep, inp.TdMax, lab) + '</div>';
@@ -993,7 +1011,7 @@ function reportData(): ReportData | null {
   try {
     const main = r.cyc === 'cascade' ? r.circuits[1] : r.circuits[0];
     return { inp, inputs: inputRows(inp), s: last.s, css: chartCss(),
-      svg: { scheme: scheme(inp, r), ph: phPlot(r, last.dia), ts: tsPlot(r, last.dia), circ: r.circuits.length > 1 ? r.circuits.map(c => ({ title: circName(r, c.key), ph: phPlot(r, last!.dia, undefined, undefined, c.key), ts: tsPlot(r, last!.dia, undefined, undefined, c.key) })) : [], hx: r.hx.map(x => ({ title: `${hxName(r, x.key)} · ΔT ${num(x.pinch, 2)} K`, svg: hxPlot(r, x, 560, 300) })),
+      svg: { scheme: scheme(inp, r), ph: phPlot(r, last.dia), ts: tsPlot(r, last.dia), circ: r.circuits.length > 1 ? r.circuits.map(c => ({ title: circName(r, c.key), ph: phPlot(r, last!.dia, undefined, undefined, c.key), ts: tsPlot(r, last!.dia, undefined, undefined, c.key) })) : [], hx: r.hx.map(x => ({ title: `${hxName(r, x.key)} · ΔT ${num(x.pinch, 2)} K`, svg: hxPlot(r, x, 700, 430) })),
         pres: last.s.sweep && !r.machines ? presPlot(last.s.sweep, main.pc, last.s.popt, inp.pMax, `${t('ax.pc')}, ${t('u.bar')}`) : '',
         presM: r.machines && last.s.sweepM ? r.machines.map((m, k) => ({ title: `${circName(r, r.circuits[k].key)} · COP ${num(m.COP, 3)}`,
           svg: presPlot(last!.s.sweepM![k].sweep, m.pc, last!.s.sweepM![k].popt, inp.pMax, `${t('ax.pc')}, ${t('u.bar')}`, undefined, undefined, last!.s.sweepM![k].popt !== null ? m.COP : undefined) })) : [],
@@ -1117,6 +1135,8 @@ function boot(): void {
   });
   app.addEventListener('toggle', e => { const d = e.target as HTMLDetailsElement; if (d.dataset?.g) { st.open[d.dataset.g] = d.open; save(); } }, true);
   app.addEventListener('click', e => {
+    const pl = (e.target as Element).closest?.('.pane svg.plot') as SVGSVGElement | null;
+    if (pl) { plotOpen(pl); return; }
     const b = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
     if (!b) { if ((e.target as HTMLElement).classList?.contains('gchk')) e.stopPropagation(); return; }
     const d = b.dataset;

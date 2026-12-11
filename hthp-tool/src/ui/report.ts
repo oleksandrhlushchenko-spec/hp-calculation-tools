@@ -190,14 +190,14 @@ export function pages(d: ReportData): string[] {
   if (!d.svg.circ?.length) { const a = embed(d.svg.ph, MX, 92, W), b = embed(d.svg.ts, MX, 92 + a.h + 50, W); body.push(txt(MX, 80, t('t.ph'), 'rh') + a.svg + txt(MX, 92 + a.h + 38, t('t.ts'), 'rh') + b.svg); }
   // a machine of several circuits: the diagrams of each circuit on its own page
   for (const c of d.svg.circ ?? []) { const a = embed(c.ph, MX, 92, W), b = embed(c.ts, MX, 92 + a.h + 50, W); body.push(txt(MX, 80, `${c.title} · ${t('t.ph')}`, 'rh') + a.svg + txt(MX, 92 + a.h + 38, `${c.title} · ${t('t.ts')}`, 'rh') + b.svg); }
-  // heat exchanger profiles, two per row
+  // heat exchanger profiles over the full width, two to a page
   {
-    let pg = txt(MX, 80, t('t.hx'), 'rh'), y = 96; const cw = (W - 20) / 2;
-    d.svg.hx.forEach((x, k) => {
-      const col = k % 2, e = embed(x.svg, MX + col * (cw + 20), y + 16, cw);
-      if (col === 0 && y + 16 + e.h > BOT) { body.push(pg); pg = ''; y = 80; }
-      pg += txt(MX + col * (cw + 20), y + 8, x.title, 'rs') + embed(x.svg, MX + col * (cw + 20), y + 16, cw).svg;
-      if (col === 1 || k === d.svg.hx.length - 1) y += 16 + e.h + 20;
+    let pg = txt(MX, 80, t('t.hx'), 'rh'), y = 96;
+    d.svg.hx.forEach(x => {
+      const e = embed(x.svg, MX, y + 16, W);
+      if (y + 16 + e.h > BOT) { body.push(pg); pg = ''; y = 80; }
+      pg += txt(MX, y + 8, x.title, 'rs') + embed(x.svg, MX, y + 16, W).svg;
+      y += 16 + e.h + 24;
     });
     body.push(pg);
   }
