@@ -36,5 +36,32 @@ const isD = (x: HeDuty | HeNo): x is HeDuty => !('no' in x);
   const o = run({ fluid: { ids: ['R290', 'R601'], w: [0.8, 0.2] } }), ev = o.he[1];
   ok('mixture: CoolProp names and mass fractions', isD(ev) && ev.fluid.names.join('&') === 'Propane&n-Pentane' && Math.abs(ev.fluid.w[0] - 0.8) < 1e-9);
 }
+// audit 0.1.20pre: the flow through the evaporator of an economizer cycle; cases HE cannot take
+{
+  const o = run({ eco: 'on' }), r = o.s.r;
+  for (const [k, x] of r.hx.entries()) {
+    const d = o.he[k];
+    if (!isD(d) || d.kind === 'casc') continue;
+    ok(`economizer ${x.key}: m·Δh = Q`, Math.abs(Math.abs(d.m * (d.hOut - d.hIn)) / d.Q - 1) < 1e-6, `${(Math.abs(d.m * (d.hOut - d.hIn)) / d.Q).toFixed(5)}`);
+  }
+}
+{
+  const o = run({ fluid: { ids: ['R601'], w: [1] }, SH: 0, eta: 0.85, Twi: 100, Two: 140, Tsi: 80, Tso: 70 }), gc = o.he[0];
+  ok('wet discharge: not for HE', o.s.r.ok && !isD(gc) && gc.no === 'he.no.wetd', o.s.r.ok ? (isD(gc) ? 'handed over' : gc.no) : o.s.r.err);
+}
+{
+  const o = run({ cyc: 'cascade', fluidL: { ids: ['R1270'], w: [1] }, fluid: { ids: ['R744'], w: [1] }, Twi: 30, Two: 80, Tsi: 10, Tso: 5 });
+  const k = o.s.r.hx.findIndex(x => x.key === 'CAS'), c = o.he[k];
+  ok('cascade with a transcritical high circuit: side B by enthalpy, format 2', o.s.r.ok && isD(c) && c.v === 2 && Math.abs(c.casc!.hIn - o.s.r.circuits[1].pts['4'].h) < 1e-6, o.s.r.ok ? (isD(c) ? `v ${c.v}` : c.no) : o.s.r.err);
+  const w = run({ cyc: 'cascade', fluidL: { ids: ['R290'], w: [1] }, fluid: { ids: ['R600'], w: [1] }, Twi: 90, Two: 150, ihx: 'on', evOut: 'x', xOut: 0.9 });
+  const kw = w.s.r.hx.findIndex(x => x.key === 'CAS'), cw = w.he[kw];
+  ok('cascade with a wet high-circuit outlet: not for HE', w.s.r.ok && !isD(cw) && cw.no === 'he.no.casx', w.s.r.ok ? (isD(cw) ? 'handed over' : cw.no) : w.s.r.err);
+}
+{
+  const o = run({ fluid: { ids: ['R1336mzz(Z)'], w: [1] }, Twi: 100, Two: 150, Tsi: 80, Tso: 70 });
+  ok('no viscosity model (R1336mzz(Z)): not for HE', o.s.r.ok && o.he.every(d => !isD(d)) && o.he.some(d => !isD(d) && d.no === 'he.no.visc'), o.s.r.ok ? o.he.map(d => (isD(d) ? d.kind : d.no)).join(',') : o.s.r.err);
+  const x = run({ ihx: 'on', evOut: 'x', xOut: 0.9 }), ev = x.he[x.s.r.hx.findIndex(h => h.key === 'EVAP')];
+  ok('wet evaporator outlet: format v2', isD(ev) && ev.v === 2 && ev.xOut !== undefined);
+}
 console.log(fails ? `${fails} FAILED` : 'all ok');
 if (fails) process.exit(1);

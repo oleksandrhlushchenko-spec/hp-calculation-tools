@@ -1,7 +1,7 @@
 // Drawings of the results: the coil in section (tubes coloured by the tube-side temperature, the path of one
 // circuit), and the profiles along the circuit.
 import type { CoilResult, CoilInput } from '../core/coil';
-import { orderOf } from '../core/coil';
+import { orderOf, idleSet } from '../core/coil';
 import { t, num } from './i18n';
 import { plot, esc } from './plot';
 
@@ -50,8 +50,10 @@ export function coilSvg(r: CoilResult, inp: CoilInput, narrow = false): string {
   }
   // row numbers
   for (let row = 0; row < g.Nr; row++) o += `<text class="rown" x="${cx(row)}" y="${padT - 12}" text-anchor="middle">${row + 1}</text>`;
-  // tubes of the other bands: grey
-  for (let b = 1; b < bands; b++) for (let row = 0; row < g.Nr; row++) for (let i = 0; i < k; i++) o += `<circle class="tg" cx="${cx(row).toFixed(1)}" cy="${cy(row, b * k + i).toFixed(1)}" r="${rad.toFixed(1)}"/>`;
+  // tubes of the other bands: grey (glycol tubes marked in every band)
+  const idle = idleSet(g, inp.idle), isG = (row: number, i: number) => idle.has(row * 10000 + i);
+  for (let b = 1; b < bands; b++) for (let row = 0; row < g.Nr; row++) for (let i = 0; i < k; i++) o += `<circle class="${isG(row, i) ? 'tgly' : 'tg'}" cx="${cx(row).toFixed(1)}" cy="${cy(row, b * k + i).toFixed(1)}" r="${rad.toFixed(1)}"/>`;
+  for (const key of idle) { const row = Math.floor(key / 10000), i = key % 10000; o += `<circle class="tgly" cx="${cx(row).toFixed(1)}" cy="${cy(row, i).toFixed(1)}" r="${rad.toFixed(1)}"><title>${esc(t('s.gly'))}</title></circle>`; }
   // circuit 1: path and coloured tubes
   let path = '';
   const pt = (ti: number) => cx(order[ti][0]).toFixed(1) + ' ' + cy(order[ti][0], order[ti][1]).toFixed(1);
@@ -89,6 +91,7 @@ export function coilSvg(r: CoilResult, inp: CoilInput, narrow = false): string {
   const cap = inp.merge ? `${t('s.c1m').replace('{k}', String(kM))} · ${g.Nc * kM} → ${g.Nc} ${t('sb.circ')}` : `${t('s.c1')} · ${g.Nc} × ${k} × ${g.Nr}`;
   o += narrow ? `<text class="lbl" x="${W / 2}" y="${H - 14}" text-anchor="middle">${esc(cap)}</text>`
     : `<text class="lbl" x="${lx + 200}" y="${ly}">${esc(cap)}</text>`;
+  if (idle.size) o += `<circle class="tgly" cx="${W - 250}" cy="${ly - 4}" r="6"/><text class="lbl" x="${W - 238}" y="${ly}">${esc(t('s.gly'))}</text>`;
   if (inp.kind === 'evap' || inp.kind === 'liq') o += `<circle class="tc wet" cx="${W - 110}" cy="${ly - 4}" r="6" fill="var(--panel2)"/><text class="lbl" x="${W - 98}" y="${ly}">${esc(t('s.leg.wet'))}</text>`;
   return o + '</svg>';
 }

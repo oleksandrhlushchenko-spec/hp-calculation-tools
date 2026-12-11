@@ -28,5 +28,11 @@ ok('merging almost as vapour is warned', late.ok && late.warn.some(w => w.starts
 // the coil converges at a flow where the outlet sits at the liquid boundary (limit cycle damped)
 const lc = solveCoil({ ...coil, air: { t: 27, rh: 0.5, V: 4000 }, target: { by: 'm' }, m: 204.8 / 3600 });
 ok('outlet at the liquid boundary converges', lc.ok, `${lc.err ?? ''} sc ${lc.ok ? lc.ref.sc.toFixed(2) : ''}`);
+// page defaults (air 27 °C / 50 %, sc 3): the merged circuit with n1 8 swings between two states at the merge
+// (settled limit cycle, w.cyc) and the plain coil meets its target after the final pass
+const dc: CoilInput = { ...coil, air: { t: 27, rh: 0.5, V: 4000 }, target: { by: 'sc', v: 3 } };
+const d8 = solveSub({ coil: dc, k: 2, n1: 8 }), dp0 = solveCoil(dc);
+ok('2 -> 1, n1 8 at sc 3: solves on the target', d8.ok && Math.abs(d8.ref.sc - 3) < 0.05 && Math.abs(d8.Q) > Math.abs(dp0.Q), d8.ok ? `sc ${d8.ref.sc.toFixed(3)}, Q ${(Math.abs(d8.Q) / 1e3).toFixed(2)} vs ${(Math.abs(dp0.Q) / 1e3).toFixed(2)} kW ${d8.warn}` : String(d8.err));
+ok('plain coil meets sc to 0.05 K', dp0.ok && Math.abs(dp0.ref.sc - 3) < 0.05, dp0.ok ? `sc ${dp0.ref.sc.toFixed(3)}` : String(dp0.err));
 if (fails) { console.log(fails + ' k-to-1 check(s) failed'); process.exit(1); }
 console.log('k-to-1 checks passed');

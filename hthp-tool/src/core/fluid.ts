@@ -141,6 +141,12 @@ function herm(t: number, y0: number, y1: number, m0: number, m1: number): number
 
 /** the error of a fluid that CoolProp cannot build (for example a pair without interaction parameters) */
 export class FluidError extends Error {}
+/** progress beat of a long calculation: called after every isobar built, at most once in BEAT_MS. A CoolProp flash
+ *  that never returns stops the beats, which tells a hang from a calculation that is merely long */
+const BEAT_MS = 2000;
+let beatFn: (() => void) | null = null, beatAt = 0;
+export function onBeat(fn: (() => void) | null): void { beatFn = fn; beatAt = Date.now(); }
+function beat(): void { if (beatFn) { const t = Date.now(); if (t - beatAt >= BEAT_MS) { beatAt = t; beatFn(); } } }
 /** pairs (by CoolProp name) that run on the estimated linear mixing rule; the rule lives in the module, so the set
  *  is cleared on a new module (cpGen) */
 const EST = new Set<string>(); let estGen = -1;
@@ -295,6 +301,7 @@ export class Fluid {
     const full = this.isoC.get(Math.round(p) + '|' + this.Thi);
     if (full) return full;
     r = this.build(p, cap);
+    beat();
     if (this.isoC.size > 1500) this.isoC.delete(this.isoC.keys().next().value!);
     this.isoC.set(key, r);
     return r;

@@ -39,6 +39,9 @@ export interface CoilInput {
   /** the same circuit run backwards (a reversed duty): the tube order is the reverse of the order for the other
    *  arrangement (differs from the plain order of this arrangement when interlaced) */ revOrder?: boolean;
   /** circuiting: 0 = by rows; w ≥ 2 = interlaced through groups of w rows */ weave?: number;
+  /** tubes of the whole coil that carry no refrigerant (a glycol defrost circuit), spread evenly between the
+   *  refrigerant tubes: the same number in every circuit band; in the cooling run they pass their air unchanged */
+  idle?: number;
   /** "k to 1" circuiting: every circuit of the geometry (Nc) is a group fed by k inlet branches; each branch runs
    *  n1 tubes (the first k·n1 tubes of the circuit order, taken in turn), then the branches merge and the rest of
    *  the tubes carry the whole group flow */
@@ -81,6 +84,7 @@ interface Ctx {
   inp: CoilInput; g: CoilGeom; a: CoilAreas; F: Fluid; phi: number; ho: number; pAtm: number;
   nseg: number; mAseg: number; AoSeg: number; AiSeg: number; Lseg: number; Rw: number; Vseg: number;
   wet: boolean; eta0: number; order: [number, number][]; hc: boolean;
+  /** idle (glycol) tubes per row of one circuit band */ idleRow: number[];
   /** highest inlet pressure that still makes an evaporator (saturation at the air inlet t); Infinity otherwise */
   pInMax: number;
   /** the coldest tube surface (°C) on which the air deposits moisture, for the frost warning */
@@ -267,7 +271,28 @@ export function circuitOrder(g: CoilGeom, arr: 'counter' | 'parallel', weave = 0
 /** tube order of one circuit for the inputs: with a k → 1 merge the circuit is a group of k inlet circuits; branch
  *  j follows the order of an inlet circuit in its own sub-band (positions j·b0 …), the k branches are listed step by
  *  step (k tubes per step) for n1 steps, then the merged path takes the remaining tubes in the group order */
-export function orderOf(g: CoilGeom, inp: Pick<CoilInput, 'arrangement' | 'weave' | 'merge' | 'revOrder'>): [number, number][] {
+/** the idle (glycol) positions of one circuit band, key row·10000 + position: spread over the rows as evenly as the
+ *  count allows, in each row at even spacing, shifted by half a spacing on every other row (staggered) */
+export function idleSet(g: CoilGeom, idle?: number): Set<number> {
+  const out = new Set<number>();
+  const k = g.Nt / g.Nc, n = Math.round((idle ?? 0) / g.Nc);
+  if (!(n >= 1) || !Number.isInteger(k)) return out;
+  for (let r = 0; r < g.Nr; r++) {
+    const nr = Math.floor((r + 1) * n / g.Nr) - Math.floor(r * n / g.Nr);
+    if (nr < 1) continue;
+    const sp = k / nr, off = r % 2 ? Math.floor(sp / 2) : 0;
+    for (let j = 0; j < nr; j++) { let p = (Math.floor((j + 0.5) * sp) + off) % k; while (out.has(r * 10000 + p)) p = (p + 1) % k; out.add(r * 10000 + p); }
+  }
+  return out;
+}
+
+export function orderOf(g: CoilGeom, inp: Pick<CoilInput, 'arrangement' | 'weave' | 'merge' | 'revOrder' | 'idle'>): [number, number][] {
+  const o = orderAll(g, inp);
+  if (!(inp.idle && inp.idle > 0)) return o;
+  const id = idleSet(g, inp.idle);
+  return o.filter(([r, p]) => !id.has(r * 10000 + p));
+}
+function orderAll(g: CoilGeom, inp: Pick<CoilInput, 'arrangement' | 'weave' | 'merge' | 'revOrder'>): [number, number][] {
   const base = inp.revOrder ? circuitOrder(g, inp.arrangement === 'counter' ? 'parallel' : 'counter', inp.weave).slice().reverse() : circuitOrder(g, inp.arrangement, inp.weave);
   const mg = inp.merge;
   if (!mg) return base;
@@ -379,6 +404,9 @@ function airField(c: Ctx, po: PassOut | null): { t: number[]; w: number[] }[] {
     for (let s = 0; s < ns; s++) {
       let hs = 0, ws = 0;
       order.forEach(([rr], ti) => { if (rr === r - 1) { hs += AIR.hOf(po.tubesOut[ti].t[s], po.tubesOut[ti].w[s]); ws += po.tubesOut[ti].w[s]; } });
+      // idle tubes pass the air that entered their row unchanged
+      const ni = c.idleRow[r - 1];
+      if (ni) { hs += ni * AIR.hOf(rows[r - 1].t[s], rows[r - 1].w[s]); ws += ni * rows[r - 1].w[s]; }
       hs /= k; ws /= k;
       w.push(ws); t.push(AIR.tOfHw(hs, ws));
     }
@@ -387,7 +415,7 @@ function airField(c: Ctx, po: PassOut | null): { t: number[]; w: number[] }[] {
   return rows;
 }
 
-interface Solve1 { po: PassOut; pIn: number; passes: number; air: { t: number[]; w: number[] }[]; dp: number; conv: boolean }
+interface Solve1 { po: PassOut; pIn: number; passes: number; air: { t: number[]; w: number[] }[]; dp: number; conv: boolean; /** half-swing of the duty in a settled limit cycle, share */ cyc?: number }
 
 /** one coil solution at the circuit flow m1 and the inlet enthalpy hIn; pIn fixed, or found from pOut. The
  *  row-to-row air coupling and the inlet pressure are updated together, pass after pass. With pOut given, pIn is
@@ -403,7 +431,8 @@ function solveAt(c: Ctx, m1: number, hIn: number, pFix: { pIn?: number; pOut?: n
   let lo = pOutT ?? 0, hi = Infinity, pPrev = NaN, gPrev = NaN, failed: unknown = null;
   // counter flow couples the rows both ways; so does an interlaced group in any arrangement
   const relax = c.g.Nr > 1 && (c.inp.arrangement === 'counter' || (c.inp.weave ?? 0) >= 2);
-  let wLast = 1, avg: { t: number[]; w: number[] }[] | null = null, nAvg = 0;
+  let wLast = 1, avg: { t: number[]; w: number[] }[] | null = null, nAvg = 0, cyc: number | undefined;
+  const qHist: number[] = [];
   for (let it = 0; it < 150; it++) {
     passes++;
     let pr: PassOut;
@@ -456,6 +485,7 @@ function solveAt(c: Ctx, m1: number, hIn: number, pFix: { pIn?: number; pOut?: n
     }
     air = nxt;
     lastD = d; lastG = dpMov; dQ = Math.abs(po.Q - qPrev) / Math.max(1e-9, Math.abs(po.Q)); qPrev = po.Q;
+    if (it >= 60) { qHist.push(po.Q); if (qHist.length > 30) qHist.shift(); }
     if ((d < 2e-3 || c.g.Nr === 1) && dpMov < 30) { conv = true; break; }
   }
   // segments switching between wet and dry, or between phases, leave the counterflow air field in a small limit
@@ -465,9 +495,16 @@ function solveAt(c: Ctx, m1: number, hIn: number, pFix: { pIn?: number; pOut?: n
   // the outlet pressure can jump with the inlet pressure (a segment changing phase): the bracket has closed on the
   // jump, and the outlet is within 1 % of its pressure
   if (!conv && !failed && pOutT !== undefined && isFinite(hi) && hi - lo < 1e-3 * pIn && lastG < 0.01 * pOutT && lastD < 0.5 && dQ / wLast < 1e-3) conv = true;
+  // a cycle the running mean cannot remove (a segment of the merged or outlet tube flipping phase on the averaged
+  // field): settled when the averaged field no longer moves and the duty swings within ±0.3 % between two states;
+  // the swing is reported (w.cyc)
+  if (!conv && !failed && relax && qHist.length >= 30 && lastD < 0.5 && lastG < 300) {
+    const qa = Math.min(...qHist), qb = Math.max(...qHist), qm = (qa + qb) / 2;
+    if ((qb - qa) / 2 < 3e-3 * Math.abs(qm)) { conv = true; cyc = (qb - qa) / 2 / Math.abs(qm); }
+  }
   if (!po) throw failed ?? new Error('err.dp');
   if (keep) po = pass(c, m1, pIn, hIn, air, true);
-  return { po, pIn, passes, air, dp: dpRef, conv };
+  return { po, pIn, passes, air, dp: dpRef, conv, cyc };
 }
 
 export function solveCoil(inp: CoilInput): CoilResult {
@@ -483,6 +520,14 @@ export function solveCoil(inp: CoilInput): CoilResult {
     if (!Number.isInteger(g.Nt / g.Nc / inp.merge.k)) return empty('err.sub.k:' + g.Nc * inp.merge.k);
     if (nMax < 1) return empty('err.sub.small');
     if (!(inp.merge.n1 >= 1 && inp.merge.n1 <= nMax && Number.isInteger(inp.merge.n1))) return empty('err.sub.n1:' + nMax);
+  }
+  // idle (glycol) tubes: the same number in every circuit band, at least two refrigerant tubes left
+  const idleRow = new Array(g.Nr).fill(0);
+  if (inp.idle && inp.idle > 0) {
+    if (inp.merge) return empty('err.gly.merge');
+    if (!Number.isInteger(inp.idle / g.Nc)) return empty('err.gly.nc:' + g.Nc);
+    if (inp.idle / g.Nc > g.Nr * g.Nt / g.Nc - 2) return empty('err.gly.many:' + (g.Nr * g.Nt - 2 * g.Nc));
+    for (const key of idleSet(g, inp.idle)) idleRow[Math.floor(key / 10000)]++;
   }
   const pAtm = inp.air.p ?? AIR.P_ATM;
   let F: Fluid;
@@ -520,7 +565,7 @@ export function solveCoil(inp: CoilInput): CoilResult {
       const ho = hoR.reduce((x, y) => x + y, 0) / hoR.length;
       return {
         hoR, eta0R, rfR, row: 0, frostAcc: null,
-        eta0: eta0R.reduce((x, y) => x + y, 0) / eta0R.length, order: orderOf(g, inp), hc: HC.has(inp.fluid.name),
+        eta0: eta0R.reduce((x, y) => x + y, 0) / eta0R.length, order: orderOf(g, inp), idleRow, hc: HC.has(inp.fluid.name),
         inp, g, a, F, phi, ho, pAtm, nseg, mAseg: mDry / g.Nt / nseg,
         AoSeg: a.Ao / a.tubes / nseg, AiSeg: a.Ai / a.tubes / nseg, Lseg: g.L / nseg,
         Rw: Math.log(g.Do / a.Di) / (2 * Math.PI * g.kTube * g.L / nseg), Vseg: a.Vi / a.tubes / nseg,
@@ -584,6 +629,9 @@ export function solveCoil(inp: CoilInput): CoilResult {
     };
     let m: number, sol: Solve1;
     let tgtMiss: ((r: Solve1) => boolean) | null = null;
+    /** the target residual, its slope in ln m from the last bracket, the fine tolerance (0.03 K of the outlet
+     *  fluid, 0.1 % of the latent heat for x) */
+    let fOf: ((r: Solve1) => number) | null = null, slope = NaN, tolF = NaN;
     // a target beyond the air temperature cannot be reached by any coil: say so with the limit
     {
       const v = 'v' in inp.target ? inp.target.v : NaN, tA = inp.air.t, f1 = (x: number) => x.toFixed(1);
@@ -654,6 +702,14 @@ export function solveCoil(inp: CoilInput): CoilResult {
       const tolH = Math.max(300, 0.003 * dhGuess);
       tgtMiss = (r: Solve1) => Math.abs(sign * (r.po.hOut - hTarget(r.po.pOut))) > tolH;
       if (Math.abs(best.r.f) > tolH) return empty((best.r.f > 0 || lastErr === 'err.conv') && lastErr ? (lastErr.startsWith('err.') ? lastErr : 'err.calc:' + lastErr) : 'err.target');
+      fOf = (r: Solve1) => sign * (r.po.hOut - hTarget(r.po.pOut));
+      if (r1.f !== FAIL && r2.f !== FAIL && m1 !== m2) slope = (r2.f - r1.f) / (Math.log(m2) - Math.log(m1));
+      try {
+        const pO = best.r.r!.po.pOut;
+        if (inp.target.by === 'x') { const s = F.sat(pO); tolF = 1e-3 * (s.hv - s.hl); }
+        else { const h0 = hTarget(pO), T0 = F.ph(pO, h0).T; tolF = Math.abs(h0 - F.hPT(pO, T0 + (inp.target.by === 'sh' ? 0.5 : -0.5))) * 0.06; }
+      } catch { tolF = NaN; }
+      if (!(tolF > 20)) tolF = 20;
       m = best.m; sol = best.r.r!;
       // the air properties for the air-side coefficient at the mean air temperature, then a final solution
     }
@@ -662,6 +718,18 @@ export function solveCoil(inp: CoilInput): CoilResult {
     c.frostAcc = { dm: new Array(g.Nr).fill(0), tFs: new Array(g.Nr).fill(0), tW: new Array(g.Nr).fill(0) };
     sol = solveAt(c, m / g.Nc, hIn, pFix, { air: sol.air, dp: sol.dp }, true);
     if (!sol.conv) return empty('err.conv');
+    // the final pass settles the air field further than the search did (and a limit cycle lands elsewhere):
+    // Newton steps in ln m on the bracket slope until the outlet meets the target to 0.03 K
+    for (let k = 0; k < 6 && fOf && slope < 0 && Math.abs(fOf(sol)) > tolF; k++) {
+      const f0 = fOf(sol), mN = m * Math.exp(Math.max(-0.1, Math.min(0.1, -f0 / slope)));
+      const sN = solveAt(c, mN / g.Nc, hIn, pFix, { air: sol.air, dp: sol.dp }, true);
+      if (!sN.conv) break;
+      const f1 = fOf(sN);
+      // the secant of the last two passes replaces the bracket slope (kept while it has the right sign)
+      const sl = (f1 - f0) / (Math.log(mN) - Math.log(m));
+      if (sl < 0) slope = sl;
+      if (Math.abs(f1) < Math.abs(f0)) { m = mN; sol = sN; }
+    }
     // a settled limit cycle must still meet the target (the final pass is a new pass of the cycle)
     if (tgtMiss && tgtMiss(sol)) return empty('err.conv');
     const po = sol.po;
@@ -694,6 +762,7 @@ export function solveCoil(inp: CoilInput): CoilResult {
     if (inp.kind === 'cond' && stOut.ph !== 'l') warn.push('w.cdnosc');
     if (po.pOut <= 0 || stOut.T < 100) warn.push('w.dp');
     if (c.nb.hit) warn.push('w.nbfloor');
+    if (sol.cyc && sol.cyc > 5e-4) warn.push('w.cyc:' + (sol.cyc * 100).toFixed(2));
     if ((inp.kind === 'evap' || inp.kind === 'liq') && (out.t < 0.5 || c.tsFrost < 0)) warn.push('w.frost');
     // a limit cycle accepted as settled must close the balance: air side = refrigerant side (the condensate
     // enthalpy is outside the air balance, up to ~0.3 % on a wet coil)
@@ -739,6 +808,8 @@ function mixOut(c: Ctx, s: Solve1): { t: number; w: number } {
   const g = c.g, order = c.order;
   let hs = 0, ws = 0, n = 0;
   order.forEach(([r], ti) => { if (r === g.Nr - 1) for (let k = 0; k < c.nseg; k++) { hs += AIR.hOf(s.po.tubesOut[ti].t[k], s.po.tubesOut[ti].w[k]); ws += s.po.tubesOut[ti].w[k]; n++; } });
+  const ni = c.idleRow[g.Nr - 1], aL = s.air[g.Nr - 1];
+  if (ni && aL) for (let k = 0; k < c.nseg; k++) { hs += ni * AIR.hOf(aL.t[k], aL.w[k]); ws += ni * aL.w[k]; n += ni; }
   hs /= n; ws /= n;
   return { t: AIR.tOfHw(hs, ws), w: ws };
 }

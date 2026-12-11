@@ -40,11 +40,18 @@ export function cp(): CPModule {
   if (!CP) throw new Error('CoolProp is not loaded');
   return CP;
 }
+/** the pointer of a C++ exception: this build throws a CppException {excPtr, name}; getExceptionMessage and
+ *  decrementExceptionRefcount take the pointer (given the object they read outside the wasm memory) */
+const excPtr = (e: unknown): number | null => (typeof e === 'number' ? e : typeof (e as { excPtr?: unknown })?.excPtr === 'number' ? (e as { excPtr: number }).excPtr : null);
 /** text of a CoolProp exception */
 export function cpErr(e: unknown): string {
   // the guarded module (makeCP) throws plain errors with the C++ message already in them
   if (e instanceof Error) return e.message;
-  try { if (CP?.getExceptionMessage) { const sp = XX?.emscripten_stack_get_current(); const r = CP.getExceptionMessage(e).join(' '); if (sp !== undefined) XX!._emscripten_stack_restore(sp); return r; } } catch { /* not a C++ exception */ }
+  const ptr = excPtr(e);
+  if (ptr !== null && CP?.getExceptionMessage) {
+    const sp = XX?.emscripten_stack_get_current();
+    try { return CP.getExceptionMessage(ptr).join(' '); } catch { /* keep the plain text */ } finally { if (sp !== undefined) XX!._emscripten_stack_restore(sp); }
+  }
   return String((e as Error)?.message ?? e);
 }
 
@@ -73,12 +80,13 @@ export async function makeCP(factory: (arg: object) => Promise<CPModule>, bytes:
     const sp = x.emscripten_stack_get_current();
     try { return f.apply(this, a); } catch (e) {
       x._emscripten_stack_restore(sp);
-      if (e && (e as { excPtr?: number }).excPtr !== undefined) {
+      const ptr = excPtr(e);
+      if (ptr !== null) {
         let msg = String((e as Error).message ?? e);
         // getExceptionMessage takes 48 bytes of the stack and does not give them back
-        try { msg = m.getExceptionMessage?.(e).join(' ') ?? msg; } catch { /* keep */ }
+        try { msg = m.getExceptionMessage?.(ptr).join(' ') ?? msg; } catch { /* keep */ }
         x._emscripten_stack_restore(sp);
-        try { (m as unknown as { decrementExceptionRefcount(e: unknown): void }).decrementExceptionRefcount(e); } catch { /* ignore */ }
+        try { (m as unknown as { decrementExceptionRefcount(p: number): void }).decrementExceptionRefcount(ptr); } catch { /* ignore */ }
         throw new Error(msg);
       }
       throw e;

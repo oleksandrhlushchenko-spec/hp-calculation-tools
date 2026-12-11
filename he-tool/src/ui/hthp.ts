@@ -6,12 +6,13 @@ import { t, num } from './i18n';
 import { esc } from './plot';
 
 /** the hand-over format this page reads (HTHP core/heduty.ts) */
-export const DUTY_V = 1;
+// v 2: an evaporator duty may carry xOut (outlet quality; HTHP sends v 2 only then)
+export const DUTY_V = 2;
 export interface HeFluid { names: string[]; w: number[]; label: string }
 export interface HeDuty {
   v: number; key: string; kind: 'evap' | 'cond' | 'gc' | 'casc'; fluid: HeFluid;
   m: number; Q: number; pIn: number; pOut: number; tIn: number; tOut: number; hIn: number; hOut: number;
-  te?: number; xIn?: number; sh?: number; tLiq?: number; tc?: number; tb?: number; sc?: number;
+  te?: number; xIn?: number; sh?: number; xOut?: number; tLiq?: number; tc?: number; tb?: number; sc?: number;
   sec?: { medium: 'water' | 'air'; tIn: number; tOut: number; m: number; V: number; p?: number; rh?: number };
   casc?: { fluid: HeFluid; te: number; tLiq: number; sh: number; m: number; hIn: number; hOut: number };
 }
@@ -26,7 +27,13 @@ export function parsePacket(text: string): HePacket | null {
   if (!(d.v >= 1)) return null;
   if (d.v > DUTY_V) throw new Error('hd.newer');
   const fin = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
-  if (![d.m, d.Q, d.tIn, d.tOut].every(fin)) return null;
+  if (![d.m, d.Q, d.tIn, d.tOut, d.pIn, d.hIn].every(fin)) return null;
+  // the fields each kind is read by (a file without them would fail later with no word to the user)
+  const need = d.kind === 'evap' ? [d.te] : d.kind === 'cond' ? [d.tc] : d.kind === 'gc' ? [] : [d.tc, d.casc?.te, d.casc?.tLiq, d.casc?.sh];
+  if (!need.every(fin)) return null;
+  if (d.kind === 'casc' && !(Array.isArray(d.casc?.fluid?.names) && d.casc!.fluid.names.length)) return null;
+  if (d.xOut !== undefined && !fin(d.xOut)) return null;
+  if (d.sec && !(fin(d.sec.tIn) && fin(d.sec.V) && fin(d.sec.m) && (d.sec.medium === 'water' || d.sec.medium === 'air'))) return null;
   return { app: String(p.app ?? 'HTHP Calculation tool'), ver: String(p.ver ?? ''), at: String(p.at ?? ''), name: String(p.name ?? d.key), duty: d };
 }
 /** the packet in the page address, if any */
@@ -58,12 +65,19 @@ export function dutySet(d: HeDuty, hxNow: string): DutySet {
   if (d.kind === 'evap') {
     let x = d.xIn ?? 0.2;
     if (x > 0.95 || x < 0) { notes.push('hd.n.x'); x = Math.min(0.95, Math.max(0, x)); }
-    Object.assign(set, { te: r1(d.te!), inMode: 'x', xIn: r1(x, 4), tLiq: r1(d.tLiq ?? 40, 1), tgt: 'sh', sh: Math.max(0.5, r1(d.sh ?? 5)) });
+    const xo = typeof d.xOut === 'number' ? Math.min(1, Math.max(0.05, r1(d.xOut, 3))) : NaN;
+    if (xo <= x + 0.02) notes.push('hd.n.xout');
+    if (!(xo >= 0) && (d.sh ?? 5) < 0.5) notes.push('hd.n.sh');
+    Object.assign(set, { te: r1(d.te!), inMode: 'x', xIn: r1(x, 4), tLiq: r1(d.tLiq ?? 40, 1),
+      // an outlet given as quality (the rest boils off in an IHX): target x, not superheat
+      ...(xo >= 0 ? { tgt: 'x', xOut: xo } : { tgt: 'sh', sh: Math.max(0.5, r1(d.sh ?? 5)) }) });
   } else if (d.kind === 'cond') Object.assign(set, { tc: r1(d.tc!), tIn: r1(d.tIn), tgt: 'sc', sc: sc(d.sc ?? 3) });
   else if (d.kind === 'gc') { Object.assign(set, { pIn: r1(d.pIn / 1e5, 2), tIn: r1(d.tIn), tgt: 'tout', tOut: r1(d.tOut) }); if (d.fluid.names.length > 1) notes.push('hd.n.mixgc'); }
   else {
     const b = d.casc!;
-    Object.assign(set, { tc: r1(d.tc!), tIn: r1(d.tIn), sc: sc(d.sc ?? 2), csFluid: b.fluid.names[0], csTe: r1(b.te), csTLiq: r1(b.tLiq, 1), csSH: Math.max(0.5, r1(b.sh)) });
+    Object.assign(set, { tc: r1(d.tc!), tIn: r1(d.tIn), sc: sc(d.sc ?? 2), csFluid: b.fluid.names[0], csTe: r1(b.te), csTLiq: r1(b.tLiq, 1), csSH: Math.max(0.5, r1(b.sh)),
+      // the B inlet as HTHP has it (liquid at its own pressure, throttled); tLiq only for packets without hIn
+      ...(typeof b.hIn === 'number' && Number.isFinite(b.hIn) ? { csInMode: 'h', csHIn: r1(b.hIn / 1e3, 3) } : { csInMode: 'tliq' }) });
   }
   const s = d.sec;
   if (s && air) Object.assign(set, { airT: r1(s.tIn), airRH: r1((s.rh ?? 0.5) * 100, 1), airV: r1(s.V, 0), pAtm: 101.325 });
@@ -79,7 +93,7 @@ const kgh = (m: number) => `${num(m * 3600, m * 3600 < 100 ? 1 : 0)} ${t('u.kgh'
 export function dutyHtml(p: HePacket, kindNow: string, res: ResCmp | null, notes: string[]): string {
   const d = p.duty, s = d.sec;
   const med = s ? `${t(s.medium === 'air' ? 'hd.air' : 'hd.water')} ${num(s.tIn, 1)} → ${num(s.tOut, 1)} °C, ${s.medium === 'air' ? `${num(s.V, 0)} ${t('u.m3h')}` : `${num(s.V, 2)} ${t('u.m3h')}`}` : '';
-  const ref = d.kind === 'evap' ? `t<sub>e</sub> ${num(d.te!, 1)} °C, ${t('hd.sh')} ${num(d.sh!, 1)} K`
+  const ref = d.kind === 'evap' ? `t<sub>e</sub> ${num(d.te!, 1)} °C, ` + (typeof d.xOut === 'number' ? `x ${num(d.xOut, 3)}` : `${t('hd.sh')} ${num(d.sh!, 1)} K`)
     : d.kind === 'cond' ? `t<sub>c</sub> ${num(d.tc!, 1)} °C, ${num(d.tIn, 1)} → ${num(d.tOut, 1)} °C`
     : d.kind === 'gc' ? `${num(d.pIn / 1e5, 1)} ${t('u.bar')}, ${num(d.tIn, 1)} → ${num(d.tOut, 1)} °C`
     : `${esc(d.fluid.label)} t<sub>c</sub> ${num(d.tc!, 1)} °C → ${esc(d.casc!.fluid.label)} t<sub>e</sub> ${num(d.casc!.te, 1)} °C`;
@@ -90,7 +104,7 @@ export function dutyHtml(p: HePacket, kindNow: string, res: ResCmp | null, notes
     const k = Math.abs(res.Q) / Math.abs(d.Q), ok = k >= 0.995;
     const pct = (k - 1) * 100;
     h += `<div class="dc ${ok ? 'ok' : 'no'}">${ok ? '✓' : '✗'} ${t('hd.hx')}: Q <b>${kw(Math.abs(res.Q))}</b> = ${num(k * 100, 1)} % ${t('hd.ofduty')} `
-      + `(${ok ? t('hd.margin') : t('hd.short')} ${ok ? '+' : ''}${num(Math.abs(pct), 1)} %) · ${kgh(res.m)}`
+      + `(${pct >= 0 ? t('hd.margin') + ' +' : t('hd.short') + ' '}${num(Math.abs(pct), 1)} %) · ${kgh(res.m)}`
       + (s && Number.isFinite(res.secOut) ? ` · ${t(s.medium === 'air' ? 'hd.air' : 'hd.water')} → ${num(res.secOut, 1)} °C (${t('hd.need')} ${num(s.tOut, 1)} °C)` : '') + '</div>';
   } else if (res) h += `<div class="dc">${t('hd.other')}</div>`;
   if (notes.length) h += `<div class="dn">${notes.map(n => t(n)).join(' ')}</div>`;

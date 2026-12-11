@@ -16,6 +16,7 @@ export interface CascInput {
   geom: PlateGeom;
   /** side A, low stage (condensing) */ fluidA: FluidSpec; tc: number; tIn: number; sc: number;
   /** side B, high stage (evaporating) */ fluidB: FluidSpec; te: number; tLiq: number; sh: number;
+  /** side B inlet enthalpy, J/kg (liquid at its own pressure, throttled); when given it replaces saturated liquid at tLiq */ hBin?: number;
   nseg?: number; rf?: number; kA?: number; kB?: number; evapCorr?: PlEvapCorr; condCorr?: PlCondCorr; mixCorr?: boolean;
 }
 export interface CascPt { z: number; TA: number; TB: number; xA: number; xB: number; hA: number; hB: number; U: number; q: number; pA: number; pB: number }
@@ -35,7 +36,8 @@ export function solveCascade(inp: CascInput): CascResult {
   try { FA = getFluid(inp.fluidA); FB = getFluid(inp.fluidB); } catch { return empty('err.fluid'); }
   if (!(inp.tc + K < FA.Tc - 0.5)) return empty('err.tc');
   if (!(inp.te + K < FB.Tc - 0.5)) return empty('err.te');
-  if (!(inp.tLiq + K < FB.Tc - 0.5)) return empty('err.cs.tliq:' + (FB.Tc - K - 0.5).toFixed(1));
+  const byH = typeof inp.hBin === 'number' && Number.isFinite(inp.hBin);
+  if (!byH && !(inp.tLiq + K < FB.Tc - 0.5)) return empty('err.cs.tliq:' + (FB.Tc - K - 0.5).toFixed(1));
   if (!(inp.te < inp.tc - 0.5)) return empty('err.cs.dt');
   if ((FA.mix && FA.mix.est) || (FB.mix && FB.mix.est)) warn.push('w.bipest');
   const co2low = (F: Fluid, t: number) => !!F.mix && F.mix.f.some(f => f.spec.name === 'CarbonDioxide') && t + K < 225;
@@ -50,9 +52,9 @@ export function solveCascade(inp: CascInput): CascResult {
     const hAtgt = (p: number) => FA.hPT(p, FA.sat(p).Tl - Math.max(0.05, inp.sc));
     // side B outlet (te = dew point at the outlet nozzle, its target) and its inlet enthalpy (liquid at the valve)
     const pBout = FB.pSat(inp.te + K, 1), sBout = FB.sat(pBout);
-    if (FB.mix && FB.pSat(inp.tLiq + K, 0) > FB.pMixMax) return empty('err.mixcrit');
+    if (!byH && FB.mix && FB.pSat(inp.tLiq + K, 0) > FB.pMixMax) return empty('err.mixcrit');
     const hBout = FB.hPT(pBout, sBout.Tv + Math.max(0.05, inp.sh));
-    const hBin = FB.sat(FB.pSat(inp.tLiq + K, 0)).hl;
+    const hBin = byH ? inp.hBin! : FB.sat(FB.pSat(inp.tLiq + K, 0)).hl;
     if (!(hBin < sBout.hv)) return empty('err.evin');
     if (inp.te + inp.sh >= inp.tIn) return empty('err.cs.shmax:' + (inp.tIn - inp.te).toFixed(1));
     // the A liquid leaves at its bubble point − sc (a blend's bubble point lies below tc by its glide)

@@ -21,8 +21,15 @@ for (const raw of PK) {
   if (v.kind === 'casc') r = solveCascade(app.toCascade({ ...i, plN: 60 }));
   else if (v.hx === 'air') r = solveCoil(app.toCore({ ...i, Nr: 6, Nt: 60, L: 3000, Nc: 30 }));
   else r = solvePlate(app.toPlate({ ...i, plL: 520, plW: 195, plB: 2.2, plLam: 8, plT: 0.4, plDp: 42, plN: 60 }));
-  const dh = r.ref ? Math.abs(r.ref.hIn - d.hIn) : 0, secM = r.sec?.m ?? r.air?.mDry, dm = d.sec ? Math.abs(secM / d.sec.m - 1) : 0;
-  ok(`${p.name}: ${v.hx} ${v.kind} solved, inlet h and ${d.sec?.medium ?? 'side B'} flow of the duty`, r.ok && dh < 500 && dm < 0.005, `${r.err ?? ''} Δh ${dh.toFixed(0)} J/kg, flow ${(dm * 100).toFixed(2)} %`);
+  const dh = r.ref ? Math.abs(r.ref.hIn - d.hIn) : 0, secM = r.sec?.m ?? r.air?.mDry;
+  // cascade: side B flow of the duty (the B inlet is saturated liquid at tLiq, the outlet at its superheat)
+  const dm = d.sec ? Math.abs(secM / d.sec.m - 1) : d.casc ? Math.abs(r.B.m / r.A.m / (d.casc.m / d.m) - 1) : 0;
+  // cascade: side B enthalpy rise per kg as in the duty (B inlet taken from casc.hIn); the flow ratio itself differs by
+  // ~0.5 % because side A leaves at 0.5 K subcooling for 0 (noted)
+  const dB = d.casc ? Math.abs(r.Q / r.B.m / (d.casc.hOut - d.casc.hIn) - 1) : 0;
+  const tolM = d.casc ? 0.006 : 0.005;
+  if (d.casc) ok(`${p.name}: side B Δh per kg of the duty (inlet h from HTHP)`, r.ok && dB < 0.001 && v.set.csInMode === 'h', `${(dB * 100).toFixed(3)} %`);
+  ok(`${p.name}: ${v.hx} ${v.kind} solved, inlet h and ${d.sec?.medium ?? 'side B'} flow of the duty`, r.ok && dh < 500 && dm < tolM, `${r.err ?? ''} Δh ${dh.toFixed(0)} J/kg, flow ${(dm * 100).toFixed(2)} %`);
 }
 // address: base64url of UTF-8 JSON (Cyrillic name)
 const pk0 = { ...PK[0], name: 'Газоохолоджувач / конденсатор' };
@@ -37,5 +44,35 @@ const cs = dutySet(PK.find(x => x.duty.kind === 'casc')!.duty as never, 'air');
 ok('cascade: plate, subcooling 0 -> 0.5 K with a note', cs.hx === 'plate' && cs.set.sc === 0.5 && cs.notes.includes('hd.n.sc'));
 const mx = dutySet(PK.find(x => x.duty.fluid.names.length > 1)!.duty as never, 'shell');
 ok('mixture: own mixture, shares sum 100 %, shell kept', mx.hx === 'shell' && mx.set.fluid === 'mix' && Math.abs((mx.set.mixW as number[]).reduce((a, b) => a + b, 0) - 100) < 1e-9);
+// evaporator outlet given as quality (IHX boils the rest, HTHP 0631b65): target x, no superheat
+{
+  const raw = structuredClone(PK[3]) as { duty: Record<string, unknown> };
+  Object.assign(raw.duty, { v: 2, xOut: 0.9, sh: 0 });
+  const p = parsePacket(JSON.stringify(raw))!, v = dutySet(p.duty, 'plate');
+  const i = { ...structuredClone(app.DEFAULTS), hx: v.hx, kind: v.kind, ...v.set } as typeof app.DEFAULTS;
+  const r = solvePlate(app.toPlate({ ...i, plL: 520, plW: 195, plB: 2.2, plLam: 8, plT: 0.4, plDp: 42, plN: 60 }));
+  ok('evap xOut 0.9: target x, outlet quality 0.9', v.set.tgt === 'x' && v.set.xOut === 0.9 && !('sh' in v.set) && r.ok && Math.abs(r.ref.xOut - 0.9) < 0.01, `${r.err ?? ''} x ${r.ref?.xOut?.toFixed(3)}`);
+  const v2 = dutySet(PK[1].duty as never, 'plate');
+  ok('evap without xOut: superheat as before', v2.set.tgt === 'sh' && v2.set.sh === 10);
+}
+// HTHP audit 9510b28: format v 2, superheat below 0.5 K, outlet quality not above the inlet, missing kind fields
+{
+  const d1 = structuredClone(PK[1].duty) as Record<string, unknown>;
+  const sh0 = dutySet({ ...d1, sh: 0 } as never, 'plate');
+  ok('evap sh 0 without xOut: 0.5 K with a note', sh0.set.sh === 0.5 && sh0.notes.includes('hd.n.sh'));
+  const xw = dutySet({ ...d1, v: 2, xOut: 0.41 } as never, 'plate');
+  ok('evap xOut <= xIn + 0.02: note', xw.notes.includes('hd.n.xout') && !xw.notes.includes('hd.n.sh'));
+  ok('format v 2 read', parsePacket(JSON.stringify({ ...PK[1], duty: { ...d1, v: 2, xOut: 0.9 } }))?.duty.xOut === 0.9);
+  const drop = (k: number, f: string) => { const r = structuredClone(PK[k]) as { duty: Record<string, unknown> }; delete r.duty[f]; return parsePacket(JSON.stringify(r)); };
+  const dropB = () => { const r = structuredClone(PK[4]) as { duty: { casc: Record<string, unknown> } }; delete r.duty.casc.te; return parsePacket(JSON.stringify(r)); };
+  ok('missing te / tc / pIn / casc / casc.te: not a duty', drop(1, 'te') === null && drop(2, 'tc') === null && drop(0, 'pIn') === null && drop(4, 'casc') === null && dropB() === null);
+  ok('xOut not a number: not a duty', parsePacket(JSON.stringify({ ...PK[1], duty: { ...d1, xOut: 'a' } })) === null);
+}
+{
+  const raw = structuredClone(PK[4]) as { duty: { casc: Record<string, unknown> } };
+  delete raw.duty.casc.hIn;
+  const v = dutySet(parsePacket(JSON.stringify(raw))!.duty, 'plate');
+  ok('cascade packet without casc.hIn: liquid t as before', v.set.csInMode === 'tliq' && v.set.csTLiq === 93);
+}
 console.log(fails ? `${fails} FAILED` : 'all ok');
 if (fails) process.exit(1);

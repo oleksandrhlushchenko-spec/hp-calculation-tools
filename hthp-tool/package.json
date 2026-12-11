@@ -1,6 +1,6 @@
 {
   "name": "hthp-calculation-tool",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "HTHP Calculation tool: high-temperature heat pump cycles (CoolProp in WebAssembly), one HTML page",
   "directories": {
     "test": "tests"
@@ -8,7 +8,7 @@
   "scripts": {
     "build": "node tools/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "tsc --noEmit && esbuild tests/check.ts --bundle --platform=node --format=esm --outfile=out/check.mjs --log-level=warning && node out/check.mjs && esbuild tests/heduty_check.ts --bundle --platform=node --format=esm --outfile=out/heduty_check.mjs --log-level=warning && node out/heduty_check.mjs",
+    "test": "tsc --noEmit && esbuild tests/check.ts --bundle --platform=node --format=esm --outfile=out/check.mjs --log-level=warning && node out/check.mjs && esbuild tests/heduty_check.ts --bundle --platform=node --format=esm --outfile=out/heduty_check.mjs --log-level=warning && node out/heduty_check.mjs && esbuild tests/xout_check.ts --bundle --platform=node --format=esm --outfile=out/xout_check.mjs --log-level=warning && node out/xout_check.mjs",
     "ref": "python3 tools/ref.py > tests/ref.json"
   },
   "author": "Oleksandr Hlushchenko",

@@ -2,7 +2,7 @@
 // (CoolProp in WebAssembly); the page shows the latest answer.
 import { DEFAULTS, cmpOn, type Inputs, type Result, type CycleType, type CmpRow } from '../core/cycle';
 import { CMP_KINDS, CMP_SRC, cmpById, cmpMakers, cmpList, cmpDefault, type Cmp, type CmpKind } from '../core/comp';
-import { FLUIDS, CLASSES, specName, specSafety, normSpec, type FluidSpec, type SafetyClass } from '../core/fluid';
+import { FLUIDS, onBeat, CLASSES, specName, specSafety, normSpec, type FluidSpec, type SafetyClass } from '../core/fluid';
 import { compute, type CalcOut } from '../core/engine';
 import { heAddr, heGo, heSave, heButtons, heNormUrl } from './he';
 import { initCP, cpReady, cpHealthy, reloadCP } from '../core/cp';
@@ -50,6 +50,12 @@ const mdl = (i: Inputs) => i.cmpMode === 'model', mdlOn = (i: Inputs) => mdl(i) 
 const isAir = (i: Inputs) => i.srcM === 'air', isSteam = (i: Inputs) => i.sinkM === 'steam';
 const isAirS = (i: Inputs) => i.sinkM === 'air';
 const wSrc = (i: Inputs) => !isAir(i), wSink = (i: Inputs) => !isSteam(i);
+// evaporator outlet as a vapour quality (the IHX boils the rest off): only for a circuit with an IHX
+// (an IHX with ε 0 does nothing: the model then keeps the superheat, so the page shows it)
+const ihxH = (i: Inputs) => i.ihx === 'on' && i.eps > 0, ihxLo = (i: Inputs) => isCas(i) && i.ihxL === 'on' && i.epsL > 0;
+const anyIhx = (i: Inputs) => ihxH(i) || ihxLo(i);
+const xLow = (i: Inputs) => i.evOut === 'x' && (isCas(i) ? ihxLo(i) : ihxH(i));
+const xHigh = (i: Inputs) => isCas(i) && i.evOut === 'x' && ihxH(i);
 const GROUPS: Group[] = [
   { g: 'g.fluid', fluid: 'fluid', items: [], ro: 'fluid' },
   { g: 'g.fluidL', fluid: 'fluidL', when: isCas, items: [], ro: 'fluidL' },
@@ -57,7 +63,9 @@ const GROUPS: Group[] = [
     items: [{ k: 'Tsi', label: 'f.in', min: -30, max: 150, step: 0.5, unit: '°C', dec: 1 }, { k: 'Tso', label: 'f.out', min: -35, max: 145, step: 0.5, unit: '°C', dec: 1, when: wSrc },
     { k: 'dTa', label: 'f.dTa', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1, when: isAir }, { k: 'DTa', label: 'f.DTa', min: 1, max: 40, step: 0.5, unit: 'K', dec: 1, when: isAir },
     { k: 'RH', label: 'f.RH', min: 0, max: 100, step: 1, unit: '%', dec: 0, when: isAir },
-    { k: 'dTe', label: 'f.dTe', min: 0.5, max: 20, step: 0.5, unit: 'K', dec: 1, when: wSrc }, { k: 'SH', label: 'f.SH', min: 0, max: 30, step: 0.5, unit: 'K', dec: 1 }], ro: 'src' },
+    { k: 'dTe', label: 'f.dTe', min: 0.5, max: 20, step: 0.5, unit: 'K', dec: 1, when: wSrc }, { k: 'SH', label: 'f.SH', min: 0, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => !xLow(i) },
+    { k: 'xOut', label: 'f.xOut', min: 0.3, max: 1, step: 0.01, unit: '', dec: 2, when: i => anyIhx(i) && i.evOut === 'x' }], ro: 'src',
+    seg: { key: 'evOut', opts: [['sh', 'm.evSH'], ['x', 'm.evX']], end: 'f.evOut', when: anyIhx } },
   { g: 'g.sink', seg0: { key: 'sinkM', opts: [['water', 'm.sinkW'], ['air', 'm.sinkA'], ['steam', 'm.sinkS']] },
     items: [{ k: 'Twi', label: 'f.in', min: -30, max: 190, step: 0.5, unit: '°C', dec: 1, when: wSink }, { k: 'Two', label: 'f.out', min: 5, max: 200, step: 0.5, unit: '°C', dec: 1, when: wSink },
     { k: 'RHs', label: 'f.RHs', min: 0, max: 100, step: 1, unit: '%', dec: 0, when: isAirS },
@@ -74,7 +82,7 @@ const GROUPS: Group[] = [
     items: [{ k: 'Tm', label: 'f.Tm', min: -30, max: 150, step: 0.5, unit: '°C', dec: 1, when: i => i.pmMode === 'fixed' }], ro: 'eco' },
   { g: 'g.cas', when: isCas, seg: { key: 'pLMode', opts: [['fixed', 'm.fixed'], ['opt', 'm.opt']] },
     items: [{ k: 'pcL', label: 'f.pcL', min: 1, max: 200, step: 0.5, unit: 'u.bar', dec: 2, when: i => i.pLMode === 'fixed' }, { k: 'dTcas', label: 'f.dTcas', min: 0.5, max: 20, step: 0.5, unit: 'K', dec: 1 },
-      { k: 'SCL', label: 'f.SCL', min: 0, max: 30, step: 0.5, unit: 'K', dec: 1 }, { k: 'SH2', label: 'f.SH2', min: 0, max: 30, step: 0.5, unit: 'K', dec: 1 }], ro: 'cas' },
+      { k: 'SCL', label: 'f.SCL', min: 0, max: 30, step: 0.5, unit: 'K', dec: 1 }, { k: 'SH2', label: 'f.SH2', min: 0, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => !xHigh(i) }], ro: 'cas' },
   { g: 'g.ihxL', chk: 'ihxL', when: isCas, items: [{ k: 'epsL', label: 'f.eps', min: 0, max: 1, step: 0.01, unit: '', dec: 2 }] },
   { g: 'g.chain', when: isChain,
     items: [{ k: 'N', label: 'f.N', min: 2, max: 8, step: 1, unit: '', dec: 0 }] },
@@ -91,6 +99,8 @@ const lbl = (f: Field, i: Inputs) => {
   if (f.k === 'eta2') return t(isCas(i) ? 'f.etaH' : 'f.etaHP');
   if (f.k === 'pc' && isCas(i)) return t('f.pcH');
   if (f.k === 'Tsi' && isAir(i)) return t('f.ain');
+  // a cascade: which circuit leaves its evaporator wet
+  if (f.k === 'xOut' && isCas(i)) return `${t('f.xOut')} (${t(xLow(i) && xHigh(i) ? 'f.xBoth' : xHigh(i) ? 'f.xH' : 'f.xL')})`;
   return t(f.label);
 };
 
@@ -247,6 +257,7 @@ function workerMain(): void {
     if (!latest) { running = false; return; }
     const d = latest; latest = null; running = true;
     ctx.postMessage({ kind: 'work', what: 'calc', id: d.id });
+    onBeat(() => ctx.postMessage({ kind: 'beat', id: d.id }));
     let out: CalcOut | { err: string };
     try { out = compute(d.inp); } catch (e) { out = { err: String((e as Error)?.message ?? e) }; }
     // CoolProp broke its memory during the calculation: a new instance of the module and the same calculation once
@@ -256,6 +267,7 @@ function workerMain(): void {
       try { out = compute(d.inp); } catch (e) { out = { err: String((e as Error)?.message ?? e) }; }
       if (!cpHealthy()) { out = { err: 'err.cp' }; await reloadCP(); }
     }
+    onBeat(null);
     ctx.postMessage({ kind: 'res', id: d.id, out });
     setTimeout(run, 0);
   };
@@ -303,6 +315,15 @@ async function spawn(): Promise<Worker> {
       else if (d.kind === 'fail') rej(new Error(d.err));
       else if (w !== worker) return;
       else if (d.kind === 'work') watch(d);
+      else if (d.kind === 'beat') {
+        // a long calculation of inputs changed since: dropped with its worker, the newest inputs go to a fresh one
+        if (cur?.what === 'calc' && cur.id === d.id && d.id !== reqId && busy) { void restart('stop'); return; }
+        if (cur?.what === 'calc' && cur.id === d.id) {
+          watch(cur, true);
+          // a long calculation shows that it is alive
+          if (busy && d.id === reqId) setStatus('busy', `${t('st.busy')} ${num((Date.now() - (cur?.t0 ?? Date.now())) / 1000, 0)} ${t('u.s')}`);
+        }
+      }
       else if (d.kind === 'res') {
         watch(null);
         if (d.id !== reqId) return;
@@ -327,12 +348,17 @@ async function startEngine(): Promise<void> {
 }
 // Watchdog. On some mixtures (propane / ammonia, for one) a CoolProp flash never returns; the worker is then stuck
 // and nothing can reach it. A job that runs longer than its limit: the worker is dropped and a new one is started;
-// a stuck candidate of the search is marked and the search goes on with the next one.
-const HANG_SEL_MS = 30000, HANG_CALC_MS = 90000;
-let dog = 0, cur: { what: 'calc' | 'sel'; id: number; k?: number } | null = null, restarting = false;
-function watch(w: { what: 'calc' | 'sel'; id: number; k?: number } | null): void {
+// a stuck candidate of the search is marked and the search goes on with the next one. A calculation beats while it
+// builds isobars: a long one (a cascade of two mixtures) runs on as long as it beats, up to HANG_CALC_MAX_MS, and
+// only HANG_CALC_MS without a beat counts as a hang.
+const HANG_SEL_MS = 30000, HANG_CALC_MS = 90000, HANG_CALC_MAX_MS = 600000;
+let dog = 0, cur: { what: 'calc' | 'sel'; id: number; k?: number; t0?: number } | null = null, restarting = false;
+function watch(w: { what: 'calc' | 'sel'; id: number; k?: number; t0?: number } | null, beat = false): void {
   clearTimeout(dog); cur = w;
-  if (w) dog = window.setTimeout(() => { void restart('hang'); }, w.what === 'sel' ? HANG_SEL_MS : HANG_CALC_MS);
+  if (!w) return;
+  if (!beat) w.t0 = Date.now();
+  else if (Date.now() - (w.t0 ?? 0) > HANG_CALC_MAX_MS) { void restart('hang'); return; }
+  dog = window.setTimeout(() => { void restart('hang'); }, w.what === 'sel' ? HANG_SEL_MS : HANG_CALC_MS);
 }
 /** messages of a CoolProp module whose memory is broken; the search marks such candidates, a calculation restarts it */
 const CP_CRASH = /memory access|getWasmTableEntry|abort|RuntimeError|unreachable|table index/i;
@@ -842,12 +868,17 @@ function readouts(r: Result | null): void {
     + (as ? `G ${num(as.V, 0)} ${t('u.m3h')} (${num(as.m, 2)} ${t('u.kgs')}) · φ ${t('ro.aoutS')} ${num(as.rhOut * 100, 1)} %<br>` : '');
   if (r.machines) {
     // chains: evaporating temperatures machine by machine, then the air or steam of the whole streams
-    set('src', `${t('ro.te')}: ${r.machines.map(m => num(m.Te, 1)).join(' / ')} °C · ${a && (r.cyc === 'chainE' || r.cyc === 'chainEC') ? `${t('ro.aappr')} ${num(r.machines[0].Tso - r.machines[0].Te, 1)} K · ` : ''}${t('ro.pinch')} ${num(r.pinchE, 2)} K` + (airRo ? '<br>' + airRo : ''));
+    // wet evaporator outlets (their IHX dries them): the quality and the suction superheat machine by machine
+    const wetM = r.circuits.every(c => c.pts['1e'] && c.pts['1e'].x !== null && c.pts['1e'].x < 0.9999 && c.te !== undefined)
+      ? ` · ${t('ro.x1')} ${num(r.circuits[0].pts['1e'].x!, 3)} · ${t('ro.shs')} ${r.circuits.map(c => num(c.pts['1'].T - c.te!, 1)).join(' / ')} K` : '';
+    set('src', `${t('ro.te')}: ${r.machines.map(m => num(m.Te, 1)).join(' / ')} °C${wetM} · ${a && (r.cyc === 'chainE' || r.cyc === 'chainEC') ? `${t('ro.aappr')} ${num(r.machines[0].Tso - r.machines[0].Te, 1)} K · ` : ''}${t('ro.pinch')} ${num(r.pinchE, 2)} K` + (airRo ? '<br>' + airRo : ''));
     set('sink', sinkRo + `${t('ro.pinch')} ${num(r.pinchC, 2)} K`);
   }
   if (!r.machines) {
-    const te = ev.pts['1e'] ?? ev.pts['1'];
-    set('src', `${t('ro.te')}: ${num(te.T - (lastInp?.SH ?? 0), 1)} °C · ${t('ro.pinch')} ${num(r.pinchE, 2)} K`
+    const te = ev.pts['1e'] ?? ev.pts['1'], tDew = ev.te ?? te.T - (lastInp?.SH ?? 0);
+    // a wet evaporator outlet: its quality and the superheat the IHX gives at the suction
+    const wet = ev.pts['1e'] && te.x !== null && te.x < 0.9999 ? ` · ${t('ro.x1')} ${num(te.x, 3)} · ${t('ro.shs')} ${num(ev.pts['1'].T - tDew, 1)} K` : '';
+    set('src', `${t('ro.te')}: ${num(tDew, 1)} °C${wet} · ${t('ro.pinch')} ${num(r.pinchE, 2)} K`
       + (a ? `<br>${t('ro.aout')} ${num(a.tOut, 1)} °C, φ ${num(a.rhOut * 100, 0)} % · G ${num(a.V, 0)} ${t('u.m3h')} (${num(a.m, 2)} ${t('u.kgs')}) · ${t('ro.cond')} ${num(a.cond, 1)} ${t('u.kgh')} · SHR ${num(a.shr, 2)}` : ''));
     set('sink', sinkRo + `${t('ro.t3')}: ${num(main.pts['3'].T, 1)} °C${main.sc !== undefined ? ` · ${t('ro.sc')} ${num(main.sc, 1)} K` : ''} · ${t('ro.pinch')} ${num(r.pinchC, 2)} K`);
   }
@@ -858,7 +889,10 @@ function readouts(r: Result | null): void {
   }
   if (s.popt !== null) set('pres', `${t('ro.popt')}: ${num(s.popt / 1e5, 2)} ${t('u.bar')}${s.limited ? ' · ' + t('ro.lim') : ''}`);
   if (main.pm) set('eco', `p<sub>m</sub> ${num(main.pm / 1e5, 2)} ${t('u.bar')}`);
-  if (r.cyc === 'cascade') set('cas', `${t('k.pcL')}: ${num(r.circuits[0].pc / 1e5, 2)} ${t('u.bar')} · ${t('k.peH')}: ${num(r.circuits[1].pe / 1e5, 2)} ${t('u.bar')}`);
+  if (r.cyc === 'cascade') {
+    const H = r.circuits[1], e = H.pts['1e'], wet = e && e.x !== null && e.x < 0.9999 && H.te !== undefined ? ` · ${t('ro.x1')} ${num(e.x, 3)} · ${t('ro.shs')} ${num(H.pts['1'].T - H.te, 1)} K` : '';
+    set('cas', `${t('k.pcL')}: ${num(r.circuits[0].pc / 1e5, 2)} ${t('u.bar')} · ${t('k.peH')}: ${num(H.pe / 1e5, 2)} ${t('u.bar')}${wet}`);
+  }
 }
 function pane(): void {
   if (!last || !last.s.r.ok) return;

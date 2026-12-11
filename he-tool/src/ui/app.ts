@@ -62,11 +62,12 @@ export interface Inputs {
    *  by flow or by air outlet t, kg/h, °C) */
   subOn: 'off' | 'on'; subN1: number; subK: number;
   rvOn: 'off' | 'on'; rvTe: number; rvSH: number; rvTLiq: number; rvTc: number; rvSC: number; rvTIn: number; rvAirTe: number; rvRHe: number; rvAirTc: number; rvRHc: number; rvSTe: number; rvSTc: number;
-  dyMode: 'ref' | 'water'; dyHx: 'cond' | 'gc'; dyPgc: number; dyTgIn: number; dyNr2: number; dyNc2: number; dyFp2: number; dyEta: number; dyPhi: number;
+  dyMode: 'ref' | 'water'; dyHx: 'cond' | 'gc'; dyTc: number; dyPgc: number; dyTgIn: number; dyM2: number; dyNc2: number; dyCirc2: 'rows' | 'weave'; dyW2: number; dyFp2: number;
   dyCF: string; dyCGlyc: number; dyCT: number; dyCM: number;
   dyHF: string; dyHGlyc: number; dyHT: number; dyHBy: 'm' | 'air'; dyHM: number; dyHTa: number;
   /** the reversed duty of a coil (its circuit run backwards) */ revO?: boolean;
   /** plate cascade, side B (high stage, evaporating) */ csFluid: string; csTe: number; csTLiq: number; csSH: number;
+  /** side B inlet: liquid t (saturated) or enthalpy, kJ/kg */ csInMode: 'tliq' | 'h'; csHIn: number;
 }
 export const DEFAULTS: Inputs = {
   kind: 'evap', fluid: 'Propane', glyc: 30, mixC: ['Propane', 'IsoButane', ''], mixW: [50, 50, 0],
@@ -87,9 +88,9 @@ export const DEFAULTS: Inputs = {
   dfM: 'el', dfTEnd: 10, dfMin: 20, dfEta: 45, dfNh: 8, dfLh: 2000, dfDh: 8.5, dfGly: 'MPG', dfGlyc: 35, dfGT: 25, dfGN: 8, dfGC: 2,
   subOn: 'off', subN1: 8, subK: 2,
   rvOn: 'off', rvTe: 5, rvSH: 5, rvTLiq: 40, rvTc: 45, rvSC: 3, rvTIn: 75, rvAirTe: 27, rvRHe: 50, rvAirTc: 35, rvRHc: 40, rvSTe: 12, rvSTc: 30,
-  dyMode: 'ref', dyHx: 'cond', dyPgc: 100, dyTgIn: 95, dyNr2: 3, dyNc2: 4, dyFp2: 2.1, dyEta: 65, dyPhi: 100,
+  dyMode: 'ref', dyHx: 'cond', dyTc: 45, dyPgc: 100, dyTgIn: 70, dyM2: 400, dyNc2: 8, dyCirc2: 'rows', dyW2: 2, dyFp2: 2.1,
   dyCF: 'Water', dyCGlyc: 30, dyCT: 7, dyCM: 2500, dyHF: 'Water', dyHGlyc: 30, dyHT: 45, dyHBy: 'air', dyHM: 300, dyHTa: 25,
-  csFluid: 'Propane', csTe: -10, csTLiq: 35, csSH: 5,
+  csFluid: 'Propane', csTe: -10, csTLiq: 35, csSH: 5, csInMode: 'tliq', csHIn: 280,
 };
 /** defrost efficiencies by method (NREL review, Lu, Huang & Woods 2024: electric 44–45 %, warm brine 16–45 %) */
 const DF_ETA: Record<string, number> = { el: 45, gly: 30 };
@@ -220,6 +221,8 @@ export function toCore(i: Inputs): CoilInput {
     air: { t: i.airT, rh: i.airRH / 100, V: i.airV, p: i.pAtm * 1e3 },
     fluid, kind: i.kind === 'casc' ? 'cond' : i.kind, te: i.te, tLiq: i.inMode === 'tliq' ? i.tLiq : undefined, xIn: i.xIn, tc: i.tc, tIn: i.tIn, pIn: i.pIn * 1e5,
     m: i.mKgH / 3600, target, arrangement: i.arr, revOrder: i.revO, weave: i.circ === 'weave' ? i.weaveN : 0, nseg: i.nseg, evapCorr: i.evapCorr, condCorr: i.condCorr, kAir: i.kAir, kRef: i.kRef,
+    // glycol defrost: its tubes take places in the pack (no refrigerant in them while cooling)
+    idle: i.hx === 'air' && (i.kind === 'evap' || i.kind === 'liq') && i.dfM === 'gly' ? Math.round(i.dfGN) : 0,
   };
 }
 
@@ -238,7 +241,7 @@ export function toPlate(i: Inputs): PlateInput {
 /** inputs of the plate cascade: side A = the page refrigerant (low stage, condensing), side B = csFluid (high stage) */
 export function toCascade(i: Inputs): CascInput {
   const pg = toPlate(i).geom;
-  return { geom: pg, fluidA: refSpec(i), tc: i.tc, tIn: i.tIn, sc: i.sc, fluidB: refSpec({ ...i, fluid: i.csFluid }), te: i.csTe, tLiq: i.csTLiq, sh: i.csSH,
+  return { geom: pg, fluidA: refSpec(i), tc: i.tc, tIn: i.tIn, sc: i.sc, fluidB: refSpec({ ...i, fluid: i.csFluid }), te: i.csTe, tLiq: i.csTLiq, sh: i.csSH, hBin: i.csInMode === 'h' ? i.csHIn * 1e3 : undefined,
     nseg: i.plSeg, rf: i.plRf / 1e3, kA: i.plKA, kB: i.plKB, condCorr: i.plCond };
 }
 /** inputs of the shell-and-tube model from the page inputs; a DX evaporator and a gas cooler have side A in the tubes */
@@ -266,14 +269,14 @@ export function toFrost(i: Inputs): FrostInput {
       gly: { fluid: liqSpec(i.dfGly, i.dfGlyc), tIn: i.dfGT, nTubes: Math.round(i.dfGN), nCirc: Math.round(i.dfGC), Di: (i.Do - 2 * i.tw) / 1e3, L: i.L / 1e3, p: 3e5 } },
   };
 }
-/** inputs of the air dryer: coil 1 has the page geometry, coil 2 the same face and tubes with its own rows,
- *  circuits and fin pitch */
+/** inputs of the air dryer: coil 1 has the page geometry, coil 2 the same face, rows and tube sheet (one tube plate) with
+ *  its own circuits, circuiting and fin pitch */
 export function toDryer(i: Inputs): DryerInput {
-  const c = toCore(i), g1 = c.geom, g2 = { ...g1, Nr: Math.round(i.dyNr2), Nc: Math.round(i.dyNc2), Fp: i.dyFp2 / 1e3 };
+  const c = toCore(i), g1 = c.geom, g2 = { ...g1, Nc: Math.round(i.dyNc2), Fp: i.dyFp2 / 1e3 };
   const ref = REFRIGERANTS.some(r => r[0] === i.fluid) || BLENDS.some(b => b.id === i.fluid) || i.fluid === 'mix' ? refSpec(i) : { name: 'Propane' };
   return {
-    mode: i.dyMode, air: c.air, g1, g2, arrangement: i.arr, nseg: i.nseg, kAir: i.kAir, kRef: i.kRef, evapCorr: i.evapCorr, condCorr: i.condCorr,
-    ref: { fluid: ref, te: i.te, sh: i.sh, sc: i.sc, eta: i.dyEta / 100, phi: i.dyPhi / 100, hx: i.dyHx, pgc: i.dyPgc * 1e5, tgIn: i.dyTgIn },
+    mode: i.dyMode, air: c.air, g1, g2, arrangement: i.arr, weave: c.weave, weave2: i.dyCirc2 === 'weave' ? i.dyW2 : 0, nseg: i.nseg, kAir: i.kAir, kRef: i.kRef, evapCorr: i.evapCorr, condCorr: i.condCorr,
+    ref: { fluid: ref, te: i.te, sh: i.sh, tLiq: i.tLiq, hx: i.dyHx, tc: i.dyTc, pgc: i.dyPgc * 1e5, tgIn: i.dyTgIn, m2: i.dyM2 / 3600 },
     water: { cool: { fluid: liqSpec(i.dyCF, i.dyCGlyc), pIn: 3e5, tIn: i.dyCT, m: i.dyCM / 3600 },
       heat: { fluid: liqSpec(i.dyHF, i.dyHGlyc), pIn: 3e5, tIn: i.dyHT, by: i.dyHBy, m: i.dyHM / 3600, tAir: i.dyHTa } },
   };
@@ -291,12 +294,12 @@ const GROUPS: Group[] = [
     { key: 'dyMode', opts: [['ref', 'dy.ref'], ['water', 'dy.wat']], label: 'f.dyMode' },
     { k: 'te', label: 'f.te', min: -50, max: 60, step: 0.5, unit: '°C', dec: 1, when: i => i.dyMode === 'ref' },
     { k: 'sh', label: 'f.sh', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => i.dyMode === 'ref' },
+    { k: 'tLiq', label: 'f.dyTLiq', min: -40, max: 90, step: 0.5, unit: '°C', dec: 1, when: i => i.dyMode === 'ref' },
     { key: 'dyHx', opts: [['cond', 'dy.cond'], ['gc', 'dy.gc']], label: 'f.dyHx', when: i => i.dyMode === 'ref' },
-    { k: 'sc', label: 'f.sc', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1, when: i => i.dyMode === 'ref' && i.dyHx !== 'gc' },
+    { k: 'dyTc', label: 'f.dyTc', min: -20, max: 90, step: 0.5, unit: '°C', dec: 1, when: i => i.dyMode === 'ref' && i.dyHx !== 'gc' },
     { k: 'dyPgc', label: 'f.dyPgc', min: 5, max: 200, step: 0.5, unit: 'u.bar', dec: 1, when: i => i.dyMode === 'ref' && i.dyHx === 'gc' },
-    { k: 'dyTgIn', label: 'f.dyTgIn', min: 0, max: 200, step: 0.5, unit: '°C', dec: 1, when: i => i.dyMode === 'ref' && i.dyHx === 'gc' },
-    { k: 'dyEta', label: 'f.dyEta', min: 20, max: 100, step: 1, unit: '%', dec: 0, when: i => i.dyMode === 'ref' && i.dyHx !== 'gc' },
-    { k: 'dyPhi', label: 'f.dyPhi', min: 5, max: 100, step: 1, unit: '%', dec: 0, when: i => i.dyMode === 'ref' },
+    { k: 'dyTgIn', label: 'f.dyTgIn', min: 0, max: 200, step: 0.5, unit: '°C', dec: 1, when: i => i.dyMode === 'ref' },
+    { k: 'dyM2', label: 'f.dyM2', min: 1, max: 1e6, step: 5, unit: 'u.kgh', dec: 0, when: i => i.dyMode === 'ref' },
     'cfluid',
     { k: 'dyCGlyc', label: 'f.glyc', min: 1, max: 60, step: 1, unit: '%', dec: 0, when: i => i.dyMode === 'water' && !!liqOf(i.dyCF)?.frac },
     { k: 'dyCT', label: 'f.dyCT', min: -30, max: 30, step: 0.5, unit: '°C', dec: 1, when: i => i.dyMode === 'water' },
@@ -340,12 +343,14 @@ const GROUPS: Group[] = [
     { key: 'finMat', opts: [['al', 'mat.al'], ['cu', 'mat.cu']], label: 'f.finMat' }, { key: 'tubeMat', opts: [['cu', 'mat.cu'], ['al', 'mat.al'], ['ss', 'mat.ss']], label: 'f.tubeMat' },
     { k: 'Nc', label: 'f.Nc', min: 1, max: 200, step: 1, unit: 'u.pcs', dec: 0 },
     { key: 'arr', opts: [['counter', 'arr.counter'], ['parallel', 'arr.parallel']], label: 'f.arr' },
-    { key: 'circ', opts: [['rows', 'circ.rows'], ['weave', 'circ.weave']], label: 'f.circ', when: i => i.hx === 'air' && i.Nr >= 2 },
-    { k: 'weaveN', label: 'f.weaveN', min: 2, max: 20, step: 1, unit: 'u.pcs', dec: 0, when: i => i.hx === 'air' && i.Nr >= 2 && i.circ === 'weave' },
+    { key: 'circ', opts: [['rows', 'circ.rows'], ['weave', 'circ.weave']], label: 'f.circ', when: i => (i.hx === 'air' || i.hx === 'dry') && i.Nr >= 2 },
+    { k: 'weaveN', label: 'f.weaveN', min: 2, max: 20, step: 1, unit: 'u.pcs', dec: 0, when: i => (i.hx === 'air' || i.hx === 'dry') && i.Nr >= 2 && i.circ === 'weave' },
   ] },
   { g: 'g.casc', hx: ['plate'], when: isK('casc'), items: ['bfluid',
     { k: 'csTe', label: 'f.csTe', min: -60, max: 100, step: 0.5, unit: '°C', dec: 1 },
-    { k: 'csTLiq', label: 'f.tLiq', min: -50, max: 150, step: 0.5, unit: '°C', dec: 1 },
+    { key: 'csInMode', opts: [['tliq', 'x.tliq'], ['h', 'x.h']], label: 'x.inl' },
+    { k: 'csTLiq', label: 'f.tLiq', min: -50, max: 150, step: 0.5, unit: '°C', dec: 1, when: i => i.csInMode !== 'h' },
+    { k: 'csHIn', label: 'f.csHIn', min: -500, max: 2000, step: 0.1, unit: 'u.kjkg', dec: 2, when: i => i.csInMode === 'h' },
     { k: 'csSH', label: 'f.sh', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1 },
   ] },
   { g: 'g.sec', hx: ['plate', 'shell'], when: i => i.kind !== 'casc', items: ['sfluid',
@@ -418,7 +423,9 @@ const GROUPS: Group[] = [
     { k: 'subN1', label: 'f.subN1', min: 1, max: 500, step: 1, unit: 'u.pcs', dec: 0, when: i => i.subOn === 'on' },
   ] },
   { g: 'g.coil2', hx: ['dry'], items: [
-    { k: 'dyNr2', label: 'f.Nr', min: 1, max: 20, step: 1, unit: 'u.pcs', dec: 0 }, { k: 'dyNc2', label: 'f.Nc', min: 1, max: 200, step: 1, unit: 'u.pcs', dec: 0 },
+    { k: 'dyNc2', label: 'f.Nc', min: 1, max: 200, step: 1, unit: 'u.pcs', dec: 0 },
+    { key: 'dyCirc2', opts: [['rows', 'circ.rows'], ['weave', 'circ.weave']], label: 'f.circ', when: i => i.Nr >= 2 },
+    { k: 'dyW2', label: 'f.weaveN', min: 2, max: 20, step: 1, unit: 'u.pcs', dec: 0, when: i => i.Nr >= 2 && i.dyCirc2 === 'weave' },
     { k: 'dyFp2', label: 'f.Fp', min: 0.8, max: 15, step: 0.05, unit: 'u.mm', dec: 2 },
   ] },
   { g: 'g.frost', hx: ['air'], when: frostOn, items: [
@@ -505,9 +512,18 @@ function stpreHtml(): string {
 const stName = (p: StPre) => `${p.place === 'shell' ? 'Cond. gas in shell' : p.Np === 1 && p.Nt === 57 ? 'Gas cooler' : p.inner === 'microfin' ? 'DX' : 'Water/water'} · Ø${p.Ds} × ${p.L}, ${p.Nt} × ${p.Do} mm${p.inner === 'microfin' ? ' micro-fin' : p.outer === 'lowfin' ? ' low-fin' : ''}, ${p.Np} pass${p.Np > 1 ? 'es' : ''}`;
 /** label of a group or a tab: a heat-exchanger-specific text (key.pl) for plates and shell-and-tube where there is one */
 const lab = (k: string) => (st.inp.hx === 'plate' && st.inp.kind === 'casc' && t(k + '.cs') !== k + '.cs' ? t(k + '.cs') : (st.inp.hx === 'plate' || st.inp.hx === 'shell') && t(k + '.pl') !== k + '.pl' ? t(k + '.pl') : t(k));
+/** the duty picked in the list */
+function pickKind(k: UKind): void {
+  if (k === st.inp.kind) return;
+  const cs = k === 'casc' || st.inp.kind === 'casc';
+  switchKind(k);
+  // the cascade has its own readings and tabs
+  if (cs) { last = null; errFn = null; bad.clear(); shell(); save(); calc(); return; }
+  bad.clear(); refreshRail(); save(); calc();
+}
 function rail(): string {
   let s = `<div class="sysbox"><label class="sysh" for="hxsel">${t('g.hx')}</label><select id="hxsel" class="hxsel" data-hxs="1">` + (['air', 'plate', 'shell', 'dry'] as const).map(h => `<option value="${h}"${st.inp.hx === h ? ' selected' : ''}>${t('hx.' + h)}</option>`).join('') + '</select></div>';
-  if (st.inp.hx !== 'dry') s += `<div class="sysbox"><span class="sysh">${t('g.kind')}</span><div class="seg vseg" role="group">` + KINDS.filter(k => k !== 'casc' || st.inp.hx === 'plate').map(k => `<button type="button" data-kind="${k}" aria-pressed="${st.inp.kind === k}">${t('kind.' + k)}</button>`).join('') + '</div></div>';
+  if (st.inp.hx !== 'dry') s += `<div class="sysbox"><label class="sysh" for="kindsel">${t('g.kind')}</label><select id="kindsel" class="hxsel" data-kinds="1">` + KINDS.filter(k => k !== 'casc' || st.inp.hx === 'plate').map(k => `<option value="${k}"${st.inp.kind === k ? ' selected' : ''}>${t('kind.' + k)}</option>`).join('') + '</select></div>';
   for (const g of GROUPS) {
     if (g.hx && !g.hx.includes(st.inp.hx)) continue;
     if (g.when && !g.when(st.inp)) continue;
@@ -548,7 +564,7 @@ function shell(): void {
     + (st.inp.hx === 'plate' && st.inp.kind === 'casc'
       ? kpi('m', 'k.cs.m') + kpi('out', 'k.cs.outA') + kpi('air', 'k.cs.outB') + kpi('dp', 'k.cs.dpA') + kpi('dpa', 'k.cs.dpB') + kpi('vf', 'k.U') + kpi('ch', 'k.ch') + kpi('cond', 'k.A')
       : st.inp.hx === 'dry'
-      ? kpi('m', 'k.dry.w') + kpi('out', 'k.dry.out') + kpi('air', 'k.dry.q1') + kpi('dp', 'k.dry.q2') + kpi('dpa', 'k.dpa') + kpi('vf', 'k.dry.p') + kpi('ch', 'k.dry.cop') + kpi('cond', 'k.dry.tc')
+      ? kpi('m', 'k.dry.w') + kpi('out', 'k.dry.out') + kpi('air', 'k.dry.q1') + kpi('dp', 'k.dry.q2') + kpi('dpa', 'k.dpa') + kpi('vf', 'k.dry.m1') + kpi('ch', 'k.dry.o2') + kpi('cond', 'k.dry.tc')
       : st.inp.hx !== 'air'
       ? kpi('m', 'k.mA') + kpi('out', 'k.outA') + kpi('air', 'k.secOut') + kpi('dp', 'k.dpA') + kpi('dpa', 'k.dpB') + kpi('vf', 'k.U') + kpi('ch', 'k.ch') + kpi('cond', 'k.A')
       : kpi('m', 'k.m') + kpi('out', 'k.out') + kpi('air', 'k.air') + kpi('dp', 'k.dp') + kpi('dpa', 'k.dpa') + kpi('vf', 'k.vf') + kpi('ch', 'k.ch') + kpi('cond', 'k.cond')) + '</section>'
@@ -698,7 +714,8 @@ function dutyFromFile(f: File): void {
     let p: HePacket | null = null;
     try { p = parsePacket(txt); } catch (e) { status('err', t(String((e as Error).message))); return; }
     if (!p) { status('err', t('hd.bad')); return; }
-    takeDuty(p); shell(); save(); calc(); dutyShow();
+    try { takeDuty(p); } catch { status('err', t('hd.bad')); return; }
+    shell(); save(); calc(); dutyShow();
   });
 }
 let reqInp: Inputs | null = null;
@@ -826,11 +843,11 @@ function renderDry(r: DryerResult, i: Inputs): void {
   setK('air', kW(r.Q1));
   setK('dp', kW(r.Q2));
   setK('dpa', `${num(r.dpAir, 0)}<span class="ku"> ${t('u.Pa')}</span>`);
-  const hasP = !!C && Number.isFinite(C.P);
-  setK('vf', hasP ? kW(C!.P) : '—', hasP);
-  setK('ch', hasP ? `${num(C!.COP, 2)}` + ks(`SMER ${num(C!.SMER, 2)} ${t('u.kgkwh')}`) : '—', hasP);
-  setK('cond', C && C.tGc !== undefined ? `${num(C.pc / 1e5, 1)}<span class="ku"> ${t('u.bar')}</span>` + ks(`${num(C.t2, 1)} → ${num(C.tGc, 1)} °C`) : C ? `${num(C.tc, 1)}<span class="ku"> °C</span>` + ks(`t2 ${num(C.t2, 1)} °C`) : r.heat ? `${num(r.heat.m * 3600, 0)}<span class="ku"> ${t('u.kgh')}</span>` + ks(`${t('k.dry.hout')} ${num(r.heat.tOut, 1)} °C`) : '—');
-  const ck = document.querySelector('#kc-cond .kl'); if (ck) ck.textContent = t(C?.tGc !== undefined ? 'k.dry.pgc' : C ? 'k.dry.tc' : 'k.dry.hm');
+  // refrigerant: the evaporator flow, coil 2 outlet (subcooling or quality), coil 2 pressure; water: the heater flow
+  setK('vf', C ? `${num(C.m * 3600, 0)}<span class="ku"> ${t('u.kgh')}</span>` + ks(`${t('dy.coil2')} ${num(C.m2 * 3600, 0)} ${t('u.kgh')}`) : '—', !!C);
+  setK('ch', C ? `${num(C.tOut2, 1)}<span class="ku"> °C</span>` + ks(Number.isFinite(C.sc2) && !C.gc ? `${t('k.sc')} ${num(C.sc2, 1)} K` : Number.isFinite(C.x2) ? `x ${num(C.x2, 2)}` : `${t('k.dry.from')} ${num(C.tIn2, 1)} °C`) : '—', !!C);
+  setK('cond', C ? `${num(C.p2 / 1e5, 1)}<span class="ku"> ${t('u.bar')}</span>` + ks(C.gc ? t('dy.gc') : `tc ${num(i.dyTc, 1)} °C`) : r.heat ? `${num(r.heat.m * 3600, 0)}<span class="ku"> ${t('u.kgh')}</span>` + ks(`${t('k.dry.hout')} ${num(r.heat.tOut, 1)} °C`) : '—');
+  const ck = document.querySelector('#kc-cond .kl'); if (ck) ck.textContent = t(C ? 'k.dry.p2' : 'k.dry.hm');
   setMini(`${num(r.water, 2)} ${t('u.kgh')}`, `${num(o.t, 1)} °C`);
   // (each coil's warning translated on its own, then its coil named: a marker inside the key would hide the text)
   const list = r.warn.flatMap(w => { const m = /^([12])\|(.*)$/.exec(w); return m ? warnList([m[2]]).map(x => `${x} (${t('dy.coil' + m[1])})`) : warnList([w]); });
@@ -924,11 +941,17 @@ function pane(): void {
   }
   if (i.hx === 'dry') {
     const r = r0 as DryerResult, d = toDryer(i);
-    const fake = (c: CoilResult, n: 1 | 2): Inputs => ({ ...i, kind: d.mode === 'water' ? 'liq' : n === 1 ? 'evap' : d.ref?.hx === 'gc' ? 'gc' : 'cond', Nr: n === 1 ? i.Nr : i.dyNr2, Nc: n === 1 ? i.Nc : i.dyNc2, Fp: n === 1 ? i.Fp : i.dyFp2 });
-    if (st.tab === 'scheme') p.innerHTML = dryScheme(r, d);
+    const fake = (c: CoilResult, n: 1 | 2): Inputs => ({ ...i, kind: d.mode === 'water' ? 'liq' : n === 1 ? 'evap' : d.ref?.hx === 'gc' ? 'gc' : 'cond', Nc: n === 1 ? i.Nc : i.dyNc2, circ: n === 1 ? i.circ : i.dyCirc2, weaveN: n === 1 ? i.weaveN : i.dyW2, Fp: n === 1 ? i.Fp : i.dyFp2 });
+    if (st.tab === 'scheme') {
+      // both coils' tube drawings side by side under the air path
+      const one = (n: 1 | 2) => { const c = (n === 1 ? r.c1 : r.c2); if (!c?.tubes?.length) return ''; const fi = fake(c, n), ci = n === 1 ? toCore(fi) : { ...toCore(fi), geom: d.g2 };
+        return `<div><h3>${t('dy.coil' + n)} · ${t(d.mode === 'water' ? (n === 1 ? 'dy.cooler' : 'dy.heater') : n === 1 ? 'kind.evap' : d.ref?.hx === 'gc' ? 'kind.gc' : 'kind.cond')}</h3>${coilSvg(c, ci, true)}</div>`; };
+      p.innerHTML = dryScheme(r, d, `<div class="two">${one(1)}${one(2)}</div>`);
+    }
     else if (st.tab === 'c1' || st.tab === 'c2') {
       const n = st.tab === 'c1' ? 1 : 2, c = (n === 1 ? r.c1 : r.c2)!, fi = fake(c, n);
-      p.innerHTML = `<h3>${t('dy.coil' + n)}</h3>` + geoTab(c, fi) + tubeTable(c, fi) + profilePlots(c, n === 1 ? toCore(fi) : { ...toCore(fi), geom: d.g2 });
+      const ci = n === 1 ? toCore(fi) : { ...toCore(fi), geom: d.g2 };
+      p.innerHTML = `<h3>${t('dy.coil' + n)}</h3>` + coilSvg(c, ci, window.matchMedia('(max-width: 600px)').matches) + tubeTable(c, fi) + geoTab(c, fi) + profilePlots(c, ci);
     } else p.innerHTML = dryMeth() + licences();
     return;
   }
@@ -968,7 +991,7 @@ function geoTab(r: CoilResult, i: Inputs): string {
   const g = `<table class="kvt">${kv('geo.face', `${num(a.H * 1e3, 0)} × ${num(i.L, 0)} ${t('u.mm')}`)}${kv('geo.depth', `${num(a.depth * 1e3, 1)} ${t('u.mm')}`)}${kv('geo.Afr', `${num(a.Afr, 3)} ${t('u.m2')}`)}`
     + kv('geo.Ao', `${num(a.Ao, 2)} ${t('u.m2')}`) + kv('geo.Af', `${num(a.Af, 2)} ${t('u.m2')} (${num(a.finShare * 100, 1)} %)`) + kv('geo.Ai', `${num(a.Ai, 3)} ${t('u.m2')}`) + kv('geo.ratio', num(a.Ao / a.Ai, 1))
     + kv('geo.Dc', `${num(a.Dc * 1e3, 2)} ${t('u.mm')}`) + kv('geo.Dh', `${num(a.Dh * 1e3, 2)} ${t('u.mm')}`) + kv('geo.sigma', num(a.sigma, 3)) + kv('geo.fpi', num(25.4 / i.Fp, 1))
-    + kv('geo.Vi', `${num(a.Vi * 1e3, 2)} л`) + (subOn(i) ? kv('geo.tubesM', `${a.tubes} / ${num(a.tubesPerCircuit, 0)} = ${num(i.subK, 0)} × ${num(i.subN1, 0)} + ${num(a.tubesPerCircuit - i.subK * i.subN1, 0)}`) : kv('geo.tubes', `${a.tubes} / ${num(a.tubesPerCircuit, 0)}`)) + kv('geo.mass', `${num(a.mFin, 1)} / ${num(a.mTube, 1)} ${t('u.kg')}`) + '</table>';
+    + kv('geo.Vi', `${num(a.Vi * 1e3, 2)} л`) + (i.hx === 'air' && (i.kind === 'evap' || i.kind === 'liq') && i.dfM === 'gly' ? kv('geo.gly', `${Math.round(i.dfGN)} (${num(i.dfGN / i.Nc, 0)} / ${t('sb.circ')})`) : '') + (subOn(i) ? kv('geo.tubesM', `${a.tubes} / ${num(a.tubesPerCircuit, 0)} = ${num(i.subK, 0)} × ${num(i.subN1, 0)} + ${num(a.tubesPerCircuit - i.subK * i.subN1, 0)}`) : kv('geo.tubes', `${a.tubes} / ${num(a.tubesPerCircuit, 0)}`)) + kv('geo.mass', `${num(a.mFin, 1)} / ${num(a.mTube, 1)} ${t('u.kg')}`) + '</table>';
   const air = `<table class="kvt">${kv('air.m', `${num(A.mDry * 3600, 0)} ${t('u.kgh')}`)}${kv('air.vmax', `${num(A.vMax, 2)} ${t('u.ms')}`)}${kv('air.Re', num(A.Re, 0))}${kv('air.j', num(A.j, 4))}${kv('air.f', num(A.f, 4))}`
     + kv('air.ho', `${num(A.ho, 1)} W/(m²K)`) + kv('air.etaF', num(A.etaF, 3)) + kv('air.eta0', num(A.eta0, 3)) + kv('air.dew', `${num(A.tDewIn, 1)} °C`)
     + (i.kind === 'evap' || i.kind === 'liq' ? kv('air.wet', `${num(r.wetShare * 100, 0)} %`) : '') + '</table>';
@@ -1031,8 +1054,7 @@ function dryMeth(): string {
   const L = (a: string, b: string) => (st.lang === 'uk' ? a : b);
   return `<div class="meth"><h3>${L('Осушувач', 'Dryer')}</h3>`
     + `<p>${L('Два оребрені теплообмінники послідовно на одному потоці повітря; кожен рахується тією ж моделлю «труба за трубою», що й окремий повітряний ТО (див. вкладки ТО 1 і ТО 2). Повітря на вході ТО 2 — повітря на виході ТО 1 (та сама масова витрата).', 'Two finned coils in series on one air stream; each is solved by the same tube-by-tube model as a single air coil (see the Coil 1 and Coil 2 tabs). Air entering coil 2 is the air leaving coil 1 (same mass flow).')}</p>`
-    + `<p>${L('Холодильний контур: випарник (ТО 1) з перегрівом на виході, компресор з ізоентропним ККД від стану на виході випарника до тиску конденсації, конденсатор (ТО 2) з переохолодженням. Частка φ витрати холодоагенту конденсується в повітряному ТО 2 (решта — у зовнішньому конденсаторі, якщо φ < 100 %). t конденсації знаходиться з балансу: витрата, яку бере повітряний конденсатор при заданому переохолодженні, дорівнює φ × витрата випарника; рідина перед ТРВ — та, що виходить з повітряного конденсатора (з урахуванням його втрати тиску), тому Q1 + P = Q2 + Qзовн. Втрати тиску в трубопроводах, тепловтрати компресора й корпусу не враховано. SMER — кг вологи на кВт·год роботи компресора (без вентилятора).', 'Refrigerant circuit: evaporator (coil 1) with outlet superheat, compressor with isentropic efficiency from the evaporator outlet to the condensing pressure, condenser (coil 2) with subcooling. A share φ of the refrigerant flow condenses in air coil 2 (the rest in an outside condenser when φ < 100 %). The condensing t comes from the balance: the flow the air condenser takes at the given subcooling equals φ × the evaporator flow; the liquid before the valve is the liquid leaving the air condenser (after its pressure drop), so Q1 + P = Q2 + Qout. Line pressure drops, compressor and casing heat losses are not counted. SMER: kg of water per kWh of compressor work (fan not included).')}</p>`
-    + `<p>${L('Газоохолоджувач (ТО 2 замість конденсатора, будь-який чистий холодоагент вище критичного тиску, напр. R744): тиск і t газу на вході задаються вручну, компресор не моделюється, COP не рахується. Витрата газу = φ × витрата випарника; ентальпія на виході газоохолоджувача йде на вхід випарника; корінь цієї ентальпії знаходиться січними (з вилкою). Якщо ентальпія на виході зростає без меж до точки роси випарника, балансу немає (замалий ТО 2 або забагато в повітря). Частка 1 − φ віддає тепло назовні з тим самим станом на виході. Суміші в газоохолоджувачі не рахуються.', 'Gas cooler (coil 2 instead of the condenser, any pure refrigerant above its critical pressure, e.g. R744): the gas pressure and inlet t are given by hand, no compressor model, no COP. Gas flow = φ × the evaporator flow; the gas-cooler outlet enthalpy goes to the evaporator inlet; that enthalpy is found by secant steps (with a bracket). If the outlet enthalpy runs away to the evaporator dew point there is no balance (coil 2 too small or too much to the air). The share 1 − φ rejects its heat outside with the same outlet state. Mixtures are not computed as gas coolers.')}</p>`
+    + `<p>${L('Холодоагент: кожен ТО рахується на свій режим, без моделі компресора й циклу (програма лише підбирає теплообмінники). ТО 1 — випарник: t кипіння (точка роси на виході), перегрів і t рідини перед дроселем; витрата підбирається під перегрів. ТО 2 — конденсатор (t конденсації — точка роси на вході) або газоохолоджувач (будь-який чистий холодоагент вище критичного тиску, напр. R744; тиск на вході), з заданими t газу на вході й витратою; переохолодження або сухість на виході — результат. Повітря на вході ТО 2 — повітря на виході ТО 1. Суміші в газоохолоджувачі не рахуються.', 'Refrigerant: each coil is rated on its own duty, with no compressor or cycle model (the app sizes heat exchangers only). Coil 1 is the evaporator: evaporating t (dew at the outlet), superheat and liquid t before the valve; the flow is found for the superheat. Coil 2 is a condenser (condensing t = dew at the inlet) or a gas cooler (any pure refrigerant above its critical pressure, e.g. R744; inlet pressure), with the given gas inlet t and flow; the outlet subcooling or quality is the result. The air entering coil 2 is the air leaving coil 1. Mixtures are not computed as gas coolers.')}</p>`
     + `<p>${L('Вода: охолоджувач (ТО 1) на холодній рідині з заданою витратою, нагрівач (ТО 2) на теплій рідині з заданою витратою або з витратою, підібраною під t повітря на виході.', 'Water: cooler (coil 1) on cold liquid at the given flow, heater (coil 2) on warm liquid at the given flow or at the flow found for the air outlet t.')}</p></div>`;
 }
 function methTab(): string {
@@ -1132,14 +1154,6 @@ function bind(): void {
     if (b.id === 'btn-rail') { railOpen(true); return; }
     if (b.id === 'btn-rclose') { railOpen(false); return; }
     if (b.id === 'btn-more') { menuOpen(!document.getElementById('menu')?.classList.contains('open')); return; }
-    if (b.dataset.kind) {
-      const k = b.dataset.kind as UKind; if (k === st.inp.kind) return;
-      const cs = k === 'casc' || st.inp.kind === 'casc';
-      switchKind(k);
-      // the cascade has its own readings and tabs
-      if (cs) { last = null; errFn = null; bad.clear(); shell(); save(); calc(); return; }
-      bad.clear(); refreshRail(); save(); calc(); return;
-    }
     if (b.dataset.seg) {
       (st.inp as unknown as Record<string, string>)[b.dataset.seg] = b.dataset.val!;
       if (b.dataset.seg === 'dfM') st.inp.dfEta = DF_ETA[b.dataset.val!] ?? st.inp.dfEta;
@@ -1158,6 +1172,7 @@ function bind(): void {
   document.addEventListener('change', e => {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
     if (el.dataset.hxs) { setHx(el.value as Hx); dutyShow(); return; }
+    if (el.dataset.kinds) { pickKind(el.value as UKind); return; }
     if (el.id === 'duty-file') { const f = (el as HTMLInputElement).files?.[0]; (el as HTMLInputElement).value = ''; if (f) dutyFromFile(f); return; }
     if (el.dataset.k) {
       const k = el.dataset.k as keyof Inputs, v = parseFloat(el.value.replace(',', '.'));

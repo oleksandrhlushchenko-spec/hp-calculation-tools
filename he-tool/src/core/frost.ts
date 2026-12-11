@@ -15,9 +15,9 @@
 // defrost efficiency (the share that does that work: the rest warms the room and the frame). Measured efficiencies
 // (NREL review, Lu, Huang & Woods 2024): electric about 44–45 %, warm brine 16–45 %, reverse cycle 56–61 %.
 // The power is that energy over the defrost time. Electric: per heater, per metre and per cm² of sheath. Warm
-// glycol in its own tubes (a second circuit): the flow that delivers the power to tubes held at 0 °C (melting ice),
-// ε-NTU with the in-tube coefficient only (the fins and the ice outside are not a resistance; optimistic), and the
-// pressure drop of the straight tubes (bends not counted).
+// glycol in its own tubes (a second circuit) placed in the pack between the refrigerant tubes (no refrigerant in
+// those places while cooling): the flow that delivers the power to the melting frost at 0 °C, ε-NTU with α inside,
+// the fin cell each glycol tube heats (Schmidt annular fin) and the frost layer; Δp of straight tubes (no bends).
 import { solveCoil, frostRows, type CoilInput, type CoilResult } from './coil';
 import { jf, airDp } from './airside';
 import * as AIR from './air';
@@ -48,7 +48,9 @@ export interface FrostRow { m: number; delta: number; rho: number; k: number; bl
 export interface DefrostOut {
   M: number; Emelt: number; Emetal: number; Eliq: number; Euse: number; Ein: number; P: number;
   el?: { per: number; perM: number; perCm2: number };
-  gly?: { ok: boolean; err?: string; m: number; V: number; tOut: number; v: number; Re: number; dp: number; Q: number };
+  gly?: { ok: boolean; err?: string; m: number; V: number; tOut: number; v: number; Re: number; dp: number; Q: number;
+    /** fin efficiency of the cell a glycol tube heats; coefficient fin -> melting frost, W/(m²K); share of the
+     *  resistance on the outside (fin + frost) */ etaF?: number; hs?: number; rOut?: number };
 }
 export interface FrostResult {
   ok: boolean; err?: string; warn: string[];
@@ -185,7 +187,13 @@ export function solveFrost(fi: FrostInput): FrostResult {
     const per = P / d.nHeat;
     def.el = { per, perM: per / Math.max(1e-3, d.lHeat), perCm2: per / (Math.PI * Math.max(1e-3, d.dHeat) * Math.max(1e-3, d.lHeat) * 1e4) };
   }
-  if (d.method === 'gly') def.gly = glycol(d, P);
+  if (d.method === 'gly') {
+    // the frost layer at the stop: the melt front starts at the fin and moves out, so on average half the layer
+    // conducts (mass-weighted mean over the rows)
+    const mS = rows.reduce((a, q) => a + q.m, 0), dF = mS > 0 ? rows.reduce((a, q) => a + q.m * q.delta, 0) / mS : 0, kF = mS > 0 ? rows.reduce((a, q) => a + q.m * q.k, 0) / mS : 0.15;
+    const g = inp.geom, A = r0.a;
+    def.gly = glycol(d, P, { Ao: A.Ao, Af: A.Af, Dc: A.Dc, tf: g.tf, kFin: g.kFin, face: g.Nt * g.Pt * g.Nr * g.Pl, nTot: g.Nt * g.Nr, hs: kF / Math.max(dF / 2, 5e-5) });
+  }
   if (def.gly && !def.gly.ok) warn.push(def.gly.err!);
   if (def.gly?.ok && def.gly.v > 2.5) warn.push('w.fr.glyv');
   const cycH = tStop + d.tMin / 60;
@@ -193,8 +201,11 @@ export function solveFrost(fi: FrostInput): FrostResult {
   return { ok: true, warn, pts, tStop, end, reason, failErr, rows, Q0, Qmean, def, cyc };
 }
 
-/** the warm-glycol circuit: the flow that delivers P to tubes at 0 °C */
-function glycol(d: DefrostIn, P: number): NonNullable<DefrostOut['gly']> {
+/** the warm-glycol circuit: the flow that delivers P to the melting frost at 0 °C. The glycol tubes sit in the pack
+ *  between the refrigerant tubes; each heats its share of the fin sheet (an annular fin of the same area, Schmidt)
+ *  and the frost on it: glycol -> tube wall (α inside) -> fin (efficiency at hs) -> frost layer (hs = k / (δ/2):
+ *  half the layer conducts on average while the melt front moves out) -> ice at 0 °C */
+function glycol(d: DefrostIn, P: number, geo: { Ao: number; Af: number; Dc: number; tf: number; kFin: number; face: number; nTot: number; hs: number }): NonNullable<DefrostOut['gly']> {
   const G = d.gly, nc = Math.max(1, Math.round(G.nCirc)), nt = Math.round(G.nTubes);
   const bad = (err: string) => ({ ok: false, err, m: 0, V: 0, tOut: NaN, v: 0, Re: 0, dp: 0, Q: 0 });
   if (!(G.tIn > 1)) return bad('err.fr.glyt');
@@ -202,6 +213,12 @@ function glycol(d: DefrostIn, P: number): NonNullable<DefrostOut['gly']> {
   let F;
   try { F = getFluid(G.fluid); } catch { return bad('err.fluid'); }
   const Lc = nt / nc * G.L, A = Math.PI * G.Di * G.Di / 4, Qc = P / nc;
+  // outside of one glycol tube: its own bare tube, and its share of the fin sheet (fins and the other tubes'
+  // bare surface, heated through the fin)
+  const r = geo.Dc / 2, rE = Math.max(r * 1.01, Math.sqrt(geo.face / nt / Math.PI)), mF = Math.sqrt(2 * geo.hs / (geo.kFin * geo.tf));
+  const phi = (rE / r - 1) * (1 + 0.35 * Math.log(rE / r)), x = mF * r * phi, etaF = x > 1e-9 ? Math.tanh(x) / x : 1;
+  const aBare = (geo.Ao - geo.Af) / geo.nTot, aCell = geo.Ao / nt;
+  const UAo = geo.hs * (aBare + etaF * (aCell - aBare));
   const props = (T: number) => F.propsPT(G.p, T + 273.15);
   // heat of one circuit at the flow m (kg/s), tubes at 0 °C; the properties at the mean temperature
   const heat = (m: number) => {
@@ -209,7 +226,8 @@ function glycol(d: DefrostIn, P: number): NonNullable<DefrostOut['gly']> {
     for (let k = 0; k < 4; k++) {
       pr = props(tm);
       const h = hSingle(m / A, G.Di, pr.mu, pr.k, pr.cp, G.L);
-      const NTU = h * Math.PI * G.Di * Lc / (m * pr.cp);
+      const UAt = 1 / (1 / (h * Math.PI * G.Di * G.L) + 1 / UAo);
+      const NTU = UAt * nt / nc / (m * pr.cp);
       q = (1 - Math.exp(-NTU)) * m * pr.cp * G.tIn;
       tm = G.tIn - q / (2 * m * pr.cp);
     }
@@ -223,5 +241,6 @@ function glycol(d: DefrostIn, P: number): NonNullable<DefrostOut['gly']> {
   const m = hi, { q, pr } = heat(m);
   const v = m / (pr.rho * A), Re = m / A * G.Di / pr.mu;
   const dp = fDarcy(Re) * Lc / G.Di * pr.rho * v * v / 2;
-  return { ok: true, m: m * nc, V: m * nc / pr.rho * 3600, tOut: G.tIn - q / (m * pr.cp), v, Re, dp, Q: q * nc };
+  const hIn = hSingle(m / A, G.Di, pr.mu, pr.k, pr.cp, G.L), rIn = 1 / (hIn * Math.PI * G.Di * G.L), rOut = 1 / UAo;
+  return { ok: true, m: m * nc, V: m * nc / pr.rho * 3600, tOut: G.tIn - q / (m * pr.cp), v, Re, dp, Q: q * nc, etaF, hs: geo.hs, rOut: rOut / (rIn + rOut) };
 }

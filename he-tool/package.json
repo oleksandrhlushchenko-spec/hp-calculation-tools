@@ -1,6 +1,6 @@
 {
   "name": "he-calculation-tool",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "HE Calculation tool: heat exchangers (finned-tube air coils, brazed plate, shell-and-tube), CoolProp in WebAssembly, one HTML page",
   "scripts": {
     "build": "node tools/build.mjs",

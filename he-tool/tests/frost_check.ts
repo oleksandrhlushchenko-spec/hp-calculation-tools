@@ -45,6 +45,17 @@ const rw = solveFrost({ ...base, fanP0: 15 });
 ok('fan weaker than the clean coil', !rw.ok && rw.err!.startsWith('err.fr.fan'), String(rw.err));
 const rc = solveFrost({ ...base, coil: { ...base.coil, kind: 'cond', tc: 45, tIn: 75 } });
 ok('condenser refused', !rc.ok && rc.err === 'err.fr.kind', String(rc.err));
+// glycol tubes in the pack: no refrigerant there while cooling, the air passes them unchanged
+const ci0 = solveCoil(base.coil), ci8 = solveCoil({ ...base.coil, idle: 8 });
+const qa8 = ci8.ok ? ci8.air.mDry * (ci8.air.hIn - ci8.air.hOut) : NaN;
+ok('glycol tubes take places in the pack: fewer refrigerant tubes, less duty, balance closes', ci8.ok && ci8.tubes.length === ci0.tubes.length - 1 && Math.abs(ci8.Q) < Math.abs(ci0.Q) && Math.abs(qa8 - (Math.abs(ci8.Q) - (ci8.Qfus ?? 0))) < 0.003 * Math.abs(ci8.Q),
+  `${ci0.tubes.length} -> ${ci8.tubes.length} tubes per circuit, ${(Math.abs(ci0.Q) / 1e3).toFixed(2)} -> ${(Math.abs(ci8.Q) / 1e3).toFixed(2)} kW`);
+const ci5 = solveCoil({ ...base.coil, idle: 5 });
+ok('glycol tubes not a multiple of the circuits: error', !ci5.ok && ci5.err === 'err.gly.nc:8', String(ci5.err));
+const rgi = solveFrost({ ...base, coil: { ...base.coil, idle: 8 }, def: { ...base.def, method: 'gly', gly: { ...base.def.gly, nTubes: 8 } } });
+const Gi = rgi.def.gly;
+ok('glycol through the fin and the frost: power delivered, fin efficiency and outside share in range', rgi.ok && !!Gi?.ok && rel(Gi!.Q, rgi.def.P) < 0.01 && Gi!.etaF! > 0 && Gi!.etaF! <= 1 && Gi!.rOut! > 0 && Gi!.rOut! < 1,
+  Gi?.ok ? `${(Gi.m * 3600).toFixed(0)} kg/h, η fin ${Gi.etaF!.toFixed(3)}, outside ${(Gi.rOut! * 100).toFixed(0)} %` : String(Gi?.err));
 const sA = solveFrost({ ...base, hours: 6, dtMin: 2 }), sB = solveFrost({ ...base, hours: 72, dtMin: 60 });
 ok('stop time does not depend on horizon or step', sA.ok && sB.ok && Math.abs(sA.tStop - r.tStop) < 0.03 * r.tStop && Math.abs(sB.tStop - r.tStop) < 0.03 * r.tStop, `${sA.tStop.toFixed(3)} / ${r.tStop.toFixed(3)} / ${sB.tStop.toFixed(3)} h`);
 console.log(fails ? `${fails} FAILED` : 'all frost checks passed');

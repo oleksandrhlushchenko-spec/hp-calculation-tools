@@ -49,7 +49,11 @@ export function cp(): CPModule {
 }
 /** text of a CoolProp exception */
 export function cpErr(e: unknown): string {
-  try { if (CP?.getExceptionMessage) return CP.getExceptionMessage(e).join(' '); } catch { /* not a C++ exception */ }
+  // our build throws JS errors that already carry the C++ message. getExceptionMessage takes a pointer to a C++
+  // exception: given such an error it reads outside the module memory, which is a trap at best and a crash of the
+  // whole page in a browser without the WebAssembly trap handler (the R601a/R1270 cascade went down this way)
+  const ptr = typeof e === 'number' ? e : typeof (e as { excPtr?: unknown })?.excPtr === 'number' ? (e as { excPtr: number }).excPtr : null;
+  if (ptr !== null && CP?.getExceptionMessage) { try { return CP.getExceptionMessage(ptr).join(' '); } catch { /* not a C++ exception */ } }
   return String((e as Error)?.message ?? e);
 }
 

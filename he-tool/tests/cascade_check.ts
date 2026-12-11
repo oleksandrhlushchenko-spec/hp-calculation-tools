@@ -37,6 +37,11 @@ ok('gas inlet below the dew point: error', solveCascade({ ...base, tIn: -6 }).er
 // audit 0.1.7-pre: coarse segments, small approach, large pack, blends, real shmax case
 { const r = solveCascade({ ...base, nseg: 15 }); ok('coarse segments: subcooling still met', r.ok && Math.abs(r.A.sc - 2) < 0.15, `${r.err ?? ''} sc ${r.A?.sc?.toFixed(2)} warn ${r.warn}`); }
 { const r = solveCascade({ ...base, fluidB: { name: 'R134a' }, tc: -10, tIn: 50, te: -11.75, sc: 1, tLiq: 40, sh: 8, geom: g(10) }); ok('small approach: met or refused, never wrong', !r.ok || Math.abs(r.A.sc - 1) < 0.15, `${r.err ?? ''} sc ${r.A?.sc?.toFixed(2)}`); }
+{ // side B inlet by enthalpy: saturated liquid h at tLiq gives the same result; a lower h (liquid at a higher p) more B flow
+  const FB = getFluid(base.fluidB), hl = FB.sat(FB.pSat(base.tLiq + 273.15, 0)).hl;
+  const a = solveCascade(base), b = solveCascade({ ...base, hBin: hl }), c = solveCascade({ ...base, hBin: hl - 5000, tLiq: 500 });
+  ok('B inlet by enthalpy: same as liquid t; lower h, more Q per kg of B', a.ok && b.ok && c.ok && Math.abs(b.B.m / a.B.m - 1) < 1e-6 && c.Q / c.B.m > a.Q / a.B.m + 4000, `${(b.B.m / a.B.m - 1).toExponential(1)} ${c.err ?? ''} ${(c.Q / c.B.m - a.Q / a.B.m).toFixed(0)} J/kg`);
+}
 { const r = solveCascade({ ...base, geom: { ...g(300), L: 0.8, W: 0.3, Dp: 0.06 } }); ok('large pack (81 m²) solves', r.ok && Math.abs(r.A.sc - 2) < 0.15, `${r.err ?? ''} Q ${(r.Q / 1e3).toFixed(0)} kW`); }
 { const r = solveCascade({ ...base, fluidA: { name: 'R32&R125&R134a', mix: { ids: ['R32', 'R125', 'R134a'], w: [0.23, 0.25, 0.52] } } }); ok('R407C on side A below reach: scmax by the bubble point', !!r.err?.startsWith('err.cs.scmax'), String(r.err)); }
 { const r = solveCascade({ ...base, tIn: -4, sh: 7 }); ok('superheat above the side A gas inlet: error', !!r.err?.startsWith('err.cs.shmax'), String(r.err)); }

@@ -18,12 +18,21 @@ export function heAddr(own: string): string {
   if (typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && /\/hthp\/(index\.html)?$/.test(location.pathname)) return new URL('../he/', location.href).href;
   return HE_PUBLIC;
 }
-/** an address typed in the settings: a Windows or Unix path of a local file becomes a file:// address */
+/** an address typed in the settings: a Windows (also UNC) or Unix path of a local file becomes a file:// address;
+ *  a folder gets its index.html; '#', '?' and '%' of a path are kept as characters of the name */
 export function heNormUrl(v: string): string {
   const s = v.trim().replace(/^"(.*)"$/, '$1');
   if (!s) return '';
-  if (/^[A-Za-z]:[\\/]/.test(s)) return 'file:///' + encodeURI(s.replace(/\\/g, '/'));
-  if (s.startsWith('/')) return 'file://' + encodeURI(s);
+  const enc = (path: string) => {
+    let q = path.replace(/\\/g, '/');
+    if (q.endsWith('/')) q += 'index.html';
+    return q.split('/').map(seg => encodeURIComponent(seg).replace(/%3A/gi, ':')).join('/');
+  };
+  if (/^[A-Za-z]:[\\/]/.test(s)) return 'file:///' + enc(s);
+  if (/^\\\\[^\\]/.test(s)) return 'file://' + enc(s.slice(2));                // \\server\share\… -> file://server/share/…
+  if (s.startsWith('/')) return 'file://' + enc(s);
+  // an address without a scheme (example.com/he/): https
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s) && /^[\w-]+(\.[\w-]+)+(\/|$)/.test(s)) return 'https://' + s;
   return s;
 }
 const isNo = (x: HeDuty | HeNo | undefined): x is HeNo => !!x && 'no' in x;

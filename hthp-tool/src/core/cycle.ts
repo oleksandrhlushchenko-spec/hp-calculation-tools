@@ -28,6 +28,9 @@ export interface Inputs {
   pMode: 'fixed' | 'opt'; pc: number;   // high pressure: given (bar) or the optimum of COP
   pMax: number; TdMax: number; // limits: high pressure, bar; discharge temperature, C
   ihx: 'on' | 'off'; eps: number;       // internal heat exchanger (high circuit) and its effectiveness
+  // evaporator outlet of a circuit with an IHX: superheat (SH, SH2) or vapour quality xOut (by enthalpy at the evaporating
+  // pressure); the rest of the liquid boils off in the IHX, which has to deliver vapour to the compressor
+  evOut: 'sh' | 'x'; xOut: number;
   eco: 'on' | 'off'; pmMode: 'geo' | 'opt' | 'fixed'; Tm: number;   // two-stage with flash economizer; intermediate pressure
   // cascade
   pLMode: 'fixed' | 'opt'; pcL: number; dTcas: number; SCL: number; SH2: number;
@@ -49,7 +52,7 @@ export const DEFAULTS: Inputs = {
   cyc: 'single', fluid: { ids: ['R290'], w: [1] }, fluidL: { ids: ['R290'], w: [1] },
   Tsi: 35, Tso: 30, dTe: 5, SH: 10, Twi: 70, Two: 130, dTc: 3, Qh: 100, scMin: 0, scMode: 'water',
   eta: 0.7, eta2: 0.7, pMode: 'opt', pc: 55, pMax: 100, TdMax: 200,
-  ihx: 'off', eps: 0.5, eco: 'off', pmMode: 'geo', Tm: 50,
+  ihx: 'off', eps: 0.5, evOut: 'sh', xOut: 0.9, eco: 'off', pmMode: 'geo', Tm: 50,
   pLMode: 'opt', pcL: 25, dTcas: 5, SCL: 0, SH2: 5, ihxL: 'off', epsL: 0.5,
   N: 3, T0: 10,
   cmpMode: 'eta', cmp: '', cmpN: 1, cmpF: 50,
@@ -62,7 +65,8 @@ export interface Pt { id: string; p: number; T: number; h: number; s: number; x:
 export interface Seg { a: string; b: string; kind: 'c' | 'q' | 'v' | 'm' }
 export interface Circuit { key: string; fluid: string; spec: FluidSpec; pts: Record<string, Pt>; segs: Seg[]; m: number;
   pe: number; pc: number; pm?: number; W: number; Qh?: number; Qe?: number;
-  sc?: number }                 // subcooling at the condenser outlet below the critical pressure, K
+  sc?: number;                  // subcooling at the condenser outlet below the critical pressure, K
+  te?: number }                 // evaporating dew temperature, C
 export interface HxProf { key: string; Q: number; hot: { q: number[]; T: number[] }; cold: { q: number[]; T: number[] }; pinch: number;
   hot0: string; cold0: string }   // which stream is the hot and the cold one (refrigerant circuit key or 'src' / 'sink')
 export interface EdItem { key: string; ed: number; m?: number }      // m: machine index of a chain
@@ -146,6 +150,35 @@ function satFr(I: Isobar, ha: number, hb: number): number[] {
 }
 
 interface Evap { pe: number; I: Isobar; h1e: number; Te: number }
+/** evaporator outlet: superheat over the dew point, K, or the vapour quality (by enthalpy) of a wet outlet */
+export type EvOut = number | { x: number };
+function outH(I: Isobar, s: { Td: number; hb: number; hd: number }, o: EvOut): number {
+  if (typeof o !== 'number') return s.hb + o.x * (s.hd - s.hb);
+  return o > 0 ? I.hT(s.Td + o) : s.hd;
+}
+const shOf = (o: EvOut) => (typeof o === 'number' ? o : 0);
+/** the outlet the inputs give an evaporator with superheat SH: a wet outlet only where the circuit has an IHX */
+const evOut = (i: Inputs, SH: number, ihx: boolean): EvOut => (ihx && i.evOut === 'x' ? { x: Math.min(1, Math.max(0, i.xOut)) } : SH);
+/** a wet evaporator outlet: the IHX has to boil the rest off (the compressor takes vapour) and its streams must not
+ *  cross inside (the boiling side warms up along a zeotropic glide) */
+/** a wet evaporator outlet that even the largest IHX duty (liquid at hHot) cannot dry: no solution at this pressure
+ *  for the reason that matters (the gas cooler would fail first on the wet compression) */
+function ihxDry(o: EvOut, Ih: Isobar, ev: Evap, hHot: number, eps: number): void {
+  if (typeof o === 'number' || !ev.I.sat) return;
+  if (ev.h1e + ihxQ(Ih, ev.I, hHot, ev.h1e, 1, 1, eps) < ev.I.sat.hd - 1) throw new Fail('err.ihxwet');
+}
+/** suction enthalpy h1 of a circuit with a wet evaporator outlet: the compressor takes vapour only (a wetter suction
+ *  is the IHX's failure, reported as such, not as the gas cooler's that the wet compression would cause) */
+function dry(o: EvOut, Il: Isobar, h1: number): number {
+  if (typeof o !== 'number' && Il.sat && h1 < Il.sat.hd - 1) throw new Fail('err.ihxwet');
+  return h1;
+}
+function ihxWet(o: EvOut, Ih: Isobar, Il: Isobar, h3: number, h3x: number, h1e: number, h1: number): void {
+  if (typeof o === 'number') return;
+  const s = Il.sat;
+  if (s && h1 < s.hd - 1) throw new Fail('err.ihxwet');
+  if (h3 - h3x > 1 && minApproach(x => Ih.Th(h3x + x * (h3 - h3x)), x => Il.Th(h1e + x * (h1 - h1e)), satFr(Il, h1e, h1)) < 0) throw new Fail('err.ihxx');
+}
 /** evaporator: the highest pressure at which the refrigerant (inlet enthalpy h4, outlet dew + SH) keeps the pinch
  *  against the source profile src (K at a fraction of duty from the cold end) */
 /** search mode of the optimizers: the evaporating pressure on a log grid of this step (0: exact) */
@@ -158,13 +191,13 @@ function polish<T extends { COP: number; T2: number }>(fn: (p: number) => T, p0:
     return o.best.COP >= best0.COP - 1e-9 ? { p: o.p, best: o.best } : { p: p0, best: best0 };
   } catch { return { p: p0, best: best0 }; }
 }
-function evapSolve(f: Fluid, h4: number, src: (x: number) => number, SH: number, dT: number, full: boolean, hint?: number, Tfix?: number): Evap {
-  const Thot = src(1), Tcold = src(0);
+function evapSolve(f: Fluid, h4: number, src: (x: number) => number, out: EvOut, dT: number, full: boolean, hint?: number, Tfix?: number): Evap {
+  const Thot = src(1), Tcold = src(0), SH = shOf(out);
   const cap = full ? undefined : Thot + 10;
   const test = (pe: number): number => {
     const I = f.iso(pe, cap), s = I.sat;
     if (!s) return -1e3;
-    const h1e = SH > 0 ? I.hT(s.Td + SH) : s.hd;
+    const h1e = outH(I, s, out);
     if (!(h1e > h4 + 1)) return -1e3;
     const ref = (x: number) => I.Th(h4 + x * (h1e - h4));
     return minApproach(src, ref, satFr(I, h4, h1e)) - dT;
@@ -173,23 +206,40 @@ function evapSolve(f: Fluid, h4: number, src: (x: number) => number, SH: number,
     // air source: the evaporating dew temperature is given; the refrigerant must stay below the air all along
     const pe = f.pDew(Tfix);
     if (!Number.isFinite(pe)) throw new Fail('err.evap');
-    { const I = f.iso(pe, cap), sx = I.sat; if (sx && !((SH > 0 ? I.hT(sx.Td + SH) : sx.hd) > h4 + 1)) throw new Fail('err.thrv'); }
+    { const I = f.iso(pe, cap), sx = I.sat; if (sx && !(outH(I, sx, out) > h4 + 1)) throw new Fail('err.thrv'); }
     if (Tfix + SH > Thot - 0.05 || test(pe) + dT < 0) throw new Fail('err.airdt');
     return finish(pe);
   }
-  let pHi = f.pDew(Thot - dT - SH);
+  // a wet outlet of a zeotrope leaves below its dew temperature: the outlet stays below the source at most up to the
+  // bubble pressure of that temperature
+  const wet = typeof out !== 'number';
+  let pHi = wet ? f.pBub(Thot - dT) : f.pDew(Thot - dT - SH);
   if (!Number.isFinite(pHi)) pHi = Number.isFinite(f.pc) ? f.pc * 0.995 : NaN;
+  if (wet && Number.isFinite(f.pc)) pHi = Math.min(pHi, f.pc * 0.995);
   let pLo = f.pDew(Math.max(f.Tlo + 3, Tcold - dT - 60));
   if (!Number.isFinite(pHi) || !Number.isFinite(pLo) || pLo >= pHi) throw new Fail('err.evap');
   if (test(pHi) >= 0) return finish(pHi);
+  if (wet && test(pLo) < 0) {
+    // a wet outlet: at low pressures the throttled refrigerant may be drier than the outlet quality, so the solutions
+    // start at the lowest pressure at which the outlet is still drier than the inlet (found by bisection)
+    const drier = (p: number) => { const I = f.iso(p, cap), sx = I.sat; return !!sx && outH(I, sx, out) > h4 + 1; };
+    if (!drier(pLo) && drier(pHi)) {
+      const snap = (p: number) => (GRID > 0 ? Math.exp(Math.ceil(Math.log(p) / GRID) * GRID) : p);
+      let a = pLo, c = pHi;
+      for (let k = 0; k < 40 && c / a - 1 > Math.max(GRID, 1e-4); k++) { const m = Math.sqrt(a * c); if (drier(m)) c = m; else a = m; }
+      const p1 = Math.min(snap(c), pHi);
+      if (drier(p1)) pLo = p1;
+    }
+  }
   if (test(pLo) < 0) {
     // the throttled refrigerant is vapour already at the lowest pressure: the gas cooler outlet is too hot
     const I = f.iso(pLo, cap), sl = I.sat;
-    if (sl && !((SH > 0 ? I.hT(sl.Td + SH) : sl.hd) > h4 + 1)) throw new Fail('err.thrv');
+    if (sl && !(outH(I, sl, out) > h4 + 1)) throw new Fail('err.thrv');
     throw new Fail('err.evap');
   }
-  // a narrow bracket around the previous solution saves most of the isobars
-  if (hint && hint > pLo && hint < pHi) {
+  // a narrow bracket around the previous solution saves most of the isobars (search mode: the grid below grows its
+  // bracket from the hint on cached grid isobars; two trial pressures off the grid would be new isobars every call)
+  if (GRID === 0 && hint && hint > pLo && hint < pHi) {
     const a = hint * 0.985, b = hint * 1.015;
     if (a > pLo && b < pHi && test(a) >= 0 && test(b) < 0) { pLo = a; pHi = b; }
   }
@@ -200,14 +250,23 @@ function evapSolve(f: Fluid, h4: number, src: (x: number) => number, SH: number,
     const kLo = Math.ceil(kOf(pLo)), kHi = Math.floor(kOf(pHi));
     if (kLo <= kHi) {
       const okC = new Map<number, boolean>(), ok = (k: number) => { let v = okC.get(k); if (v === undefined) { v = test(pk(k)) >= 0; okC.set(k, v); } return v; };
-      if (!ok(kLo)) return finish(pLo);
-      if (ok(kHi)) return finish(pk(kHi));
-      // bracket [lo ok, hi not ok], grown from the hint
+      // bracket [lo ok, hi not ok], grown from the hint. The ends are tested only when the bracket reaches them: they
+      // follow the source profile, which moves a little at every pass of an outer iteration, so each would be a new isobar
       let lo = kLo, hi = kHi;
       if (hint && hint > pLo && hint < pHi) {
-        const k0 = Math.min(kHi - 1, Math.max(kLo, Math.floor(kOf(hint))));
-        if (ok(k0)) { lo = k0; for (let d = 1; lo + d < hi; d *= 2) { if (ok(lo + d)) lo += d; else { hi = lo + d; break; } } }
-        else { hi = k0; for (let d = 1; hi - d > lo; d *= 2) { if (!ok(hi - d)) hi -= d; else { lo = hi - d; break; } } }
+        const k0 = Math.min(kHi, Math.max(kLo, Math.floor(kOf(hint))));
+        if (ok(k0)) {
+          lo = k0; hi = NaN;
+          for (let d = 1; lo < kHi; d *= 2) { const k = Math.min(lo + d, kHi); if (ok(k)) lo = k; else { hi = k; break; } }
+          if (Number.isNaN(hi)) return finish(pk(kHi));
+        } else {
+          hi = k0; lo = NaN;
+          for (let d = 1; hi > kLo; d *= 2) { const k = Math.max(hi - d, kLo); if (!ok(k)) hi = k; else { lo = k; break; } }
+          if (Number.isNaN(lo)) return finish(pLo);
+        }
+      } else {
+        if (!ok(kLo)) return finish(pLo);
+        if (ok(kHi)) return finish(pk(kHi));
       }
       while (hi - lo > 1) { const m = (lo + hi) >> 1; if (ok(m)) lo = m; else hi = m; }
       return finish(pk(lo));
@@ -226,7 +285,7 @@ function evapSolve(f: Fluid, h4: number, src: (x: number) => number, SH: number,
   return finish(pLo);
   function finish(pe: number): Evap {
     const I = f.iso(pe, cap), s = I.sat!;
-    return { pe, I, h1e: SH > 0 ? I.hT(s.Td + SH) : s.hd, Te: s.Td };
+    return { pe, I, h1e: outH(I, s, out), Te: s.Td };
   }
 }
 /** gas cooler / condenser: the lowest outlet enthalpy that keeps the pinch against the heated water. A condenser with
@@ -269,11 +328,23 @@ const dewC = (Il: Isobar, h1: number) => (Il.sat ? Il.sat.Td : Il.Th(h1)) - TK;
 function ihxQ(Ih: Isobar, Il: Isobar, h3: number, h1e: number, mh: number, mc: number, eps: number): number {
   const T3 = Ih.Th(h3), T1 = Il.Th(h1e);
   if (eps <= 0 || T3 <= T1) return 0;
-  return eps * Math.min(mh * (h3 - Ih.hT(T1)), mc * (Il.hT(T3) - h1e));
+  let qMax = Math.min(mh * (h3 - Ih.hT(T1)), mc * (Il.hT(T3) - h1e));
+  // a wet inlet of a zeotrope warms up along its glide while it boils: the streams can touch inside the exchanger
+  // before either end does, so the ideal duty is the largest one without a crossing anywhere
+  const s = Il.sat;
+  if (s && h1e < s.hd - 1 && mh === mc) {
+    const gap = (q: number) => minApproach(x => Ih.Th(h3 - q + x * q), x => Il.Th(h1e + x * q), satFr(Il, h1e, h1e + q));
+    if (gap(qMax) < 0) {
+      let lo = 0, hi = qMax;
+      for (let k = 0; k < 50 && hi - lo > 0.01; k++) { const m = (lo + hi) / 2; if (gap(m) >= 0) lo = m; else hi = m; }
+      qMax = lo;
+    }
+  }
+  return eps * qMax;
 }
 
 // ---------------------------------------------------------------- one machine (single-stage, optionally two-stage)
-interface MOpts { f: Fluid; eta: number; eta2: number; cmp?: Cmp; fid: string | null; SH: number; dTe: number; dTc: number; sc: number; scW: boolean; eps: number;
+interface MOpts { f: Fluid; eta: number; eta2: number; cmp?: Cmp; fid: string | null; SH: EvOut; dTe: number; dTc: number; sc: number; scW: boolean; eps: number;
   eco: null | { mode: 'geo' | 'opt' | 'fixed'; Tm: number }; TdMax: number }
 /** src, sink: temperature (K) at a fraction of the duty from the cold end; Te: fixed evaporating dew temperature, K
  *  (air source); S, K: the source and sink streams per kg of their flow (for flows and exergy) */
@@ -313,16 +384,17 @@ function machineAt(o: MOpts, b: Bounds, pc: number, hint?: { pe?: number }): Mac
   for (let it = 0; it < 40; it++) {
     ev = evapSolve(f, h4, b.src, o.SH, o.dTe, full, hint?.pe ?? (Number.isFinite(pe) ? pe : undefined), b.Te);
     if (full) {
-      const e = ev, F = (qq: number) => ihxQ(Ih, e.I, gcSolve(Ih, compress(e.I, Ih, e.h1e + qq, o.eta, o.cmp, o.fid).h2, b.sink, o.dTc, o.sc, o.scW), e.h1e, 1, 1, o.eps);
+      const e = ev, F = (qq: number) => ihxQ(Ih, e.I, gcSolve(Ih, compress(e.I, Ih, dry(o.SH, e.I, e.h1e + qq), o.eta, o.cmp, o.fid).h2, b.sink, o.dTc, o.sc, o.scW), e.h1e, 1, 1, o.eps);
+      ihxDry(o.SH, Ih, ev, Math.max(h4, Ih.hT(b.sink(1))), o.eps);
       q = ihxFix(F, ihxQ(Ih, ev.I, Math.max(h4, Ih.hT(b.sink(1))), ev.h1e, 1, 1, o.eps));
     } else q = 0;
-    h1 = ev.h1e + q; h2 = compress(ev.I, Ih, h1, o.eta, o.cmp, o.fid).h2; h3 = gcSolve(Ih, h2, b.sink, o.dTc, o.sc, o.scW);
+    h1 = dry(o.SH, ev.I, ev.h1e + q); h2 = compress(ev.I, Ih, h1, o.eta, o.cmp, o.fid).h2; h3 = gcSolve(Ih, h2, b.sink, o.dTc, o.sc, o.scW);
     const h4n = h3 - q;
     const done = Number.isFinite(pe) && Math.abs(ev.pe - pe) < 0.2 && Math.abs(h4n - h4) < 0.05;
     pe = ev.pe; h4 = h4n;
     if (done) break;
   }
-  if (full) ihxCheck(q, ihxQ(Ih, ev.I, h3, ev.h1e, 1, 1, o.eps));
+  if (full) { ihxCheck(q, ihxQ(Ih, ev.I, h3, ev.h1e, 1, 1, o.eps)); ihxWet(o.SH, Ih, ev.I, h3, h3 - q, ev.h1e, h1); }
   const Il = ev.I;
   const pts: Record<string, Pt> = {
     '1e': mkPt('1e', Il, ev.h1e, 1), '1': mkPt('1', Il, h1, 1), '2': mkPt('2', Ih, h2, 1), '3': mkPt('3', Ih, h3, 1),
@@ -351,8 +423,12 @@ function ecoAt(o: MOpts, b: Bounds, pc: number, hint?: { pe?: number }): Mach {
     for (let k = 0; k < 26 && c - a > 1e-4; k++) {
       if (f1 >= f2) { c = x2; x2 = x1; f2 = f1; x1 = a + g * (c - a); f1 = cop(x1); } else { a = x1; x1 = x2; f1 = f2; x2 = c - g * (c - a); f2 = cop(x2); }
     }
-    const best = ecoFixed(o, b, pc, Math.exp((a + c) / 2), hint);
-    return best.COP >= ev0.COP ? best : ev0;
+    // the middle of the last bracket may itself have no solution (a narrow band of intermediate pressures, e.g. where
+    // the IHX dries the suction): then the better of the best point tried and the geometric mean
+    let best: Mach | null = null;
+    try { best = ecoFixed(o, b, pc, Math.exp((a + c) / 2), hint); } catch (e) { if (!(e instanceof Fail)) throw e; }
+    if (!best) { const lp = f1 >= f2 ? x1 : x2; if (Math.max(f1, f2) > 0) try { best = ecoFixed(o, b, pc, Math.exp(lp), hint); } catch (e) { if (!(e instanceof Fail)) throw e; } }
+    return best && best.COP >= ev0.COP ? best : ev0;
   }
   if (eco.mode === 'fixed') {
     const pm = f.pDew(eco.Tm + TK);
@@ -381,9 +457,10 @@ function ecoFixed(o: MOpts, b: Bounds, pc: number, pm: number, hint?: { pe?: num
     ev = evapSolve(f, h4, b.src, o.SH, o.dTe, o.eps > 0, hint?.pe ?? (Number.isFinite(pe) ? pe : undefined), b.Te);
     if (ev.pe >= pm * 0.999) throw new Fail('err.pm');
     // IHX on the liquid line after the flash tank (flows equal on both sides: the LP flow)
+    if (o.eps > 0) ihxDry(o.SH, Im, ev, sm.hb, o.eps);
     q = ihxQ(Im, ev.I, h6, ev.h1e, 1, 1, o.eps);
     h1 = ev.h1e + q;
-    h2L = compress(ev.I, Im, h1, o.eta).h2;
+    h2L = compress(ev.I, Im, dry(o.SH, ev.I, h1), o.eta).h2;
     let xn = x;
     for (let j = 0; j < 60; j++) {
       hmix = (1 - xn) * h2L + xn * sm.hd;
@@ -402,6 +479,7 @@ function ecoFixed(o: MOpts, b: Bounds, pc: number, pm: number, hint?: { pe?: num
     pe = ev.pe; h4 = h4n;
     if (done) break;
   }
+  if (o.eps > 0) ihxWet(o.SH, Im, ev.I, h6, h6 - q, ev.h1e, h1);
   const mL = 1 - x, Il = ev.I;
   const pts: Record<string, Pt> = {
     '1e': mkPt('1e', Il, ev.h1e, mL), '1': mkPt('1', Il, h1, mL), '2L': mkPt('2L', Im, h2L, mL), 'mx': mkPt('mx', Im, hmix, 1),
@@ -462,10 +540,24 @@ function optimize<T extends { COP: number; T2: number }>(fn: (p: number) => T, p
     ps = [...ps, ...add].sort((x, y) => x - y);
     scan();
   }
+  // a narrow window of solutions (a few scan points in it): the scan is refined over the window out to its failing
+  // neighbours before the golden section, which would otherwise start between a failing point and the edge of the
+  // window and miss a better optimum inside it
+  if (bi >= 0 && nScan >= 6) {
+    const okK = ps.map((q, k) => (ev(q) ? k : -1)).filter(k => k >= 0);
+    if (okK.length < 4 && okK.length < ps.length) {
+      const lo = ps[Math.max(0, okK[0] - 1)], hi = ps[Math.min(ps.length - 1, okK[okK.length - 1] + 1)], add: number[] = [];
+      for (let j = 1; j < 16; j++) add.push(lo * Math.pow(hi / lo, j / 16));
+      ps = [...ps, ...add].sort((x, y) => x - y);
+      scan();
+    }
+  }
   for (const p of ps) { const r = ev(p); sweep.push({ p: snap(p), COP: r ? r.COP : null, T2: r ? r.T2 : null, err: errAt(p) }); }
   if (bi < 0) {
     // too low a pressure for the water and too high a discharge temperature above it: the two limits together
     const errs = new Set(sweep.map(s => s.err));
+    // a wet evaporator outlet that the IHX cannot dry at some pressure: that is what the user can change (ε, x)
+    if (errs.has('err.ihxwet')) throw new Fail('err.ihxwet');
     if ((errs.has('err.gc') || errs.has('err.cond') || errs.has('err.condw')) && errs.has('err.td')) throw new Fail('err.gctd');
     if (errAt(ps[ps.length - 1]) === 'err.gc') throw new Fail('err.gcp');   // not even at the highest pressure
     // the most frequent reason among the scan points
@@ -475,6 +567,15 @@ function optimize<T extends { COP: number; T2: number }>(fn: (p: number) => T, p
   }
   let a = Math.log(ps[Math.max(0, bi - 1)]), c = Math.log(ps[Math.min(ps.length - 1, bi + 1)]);
   const cop = (lp: number) => ev(Math.exp(lp))?.COP ?? -1;
+  // the best scan point next to one without a solution: the optimum may sit on the edge of the solutions (the water
+  // is just heated, the IHX just dries the suction …). A golden section across that edge sees "no solution" as a
+  // poor value and stops short of it, so the edge is found by bisection first and the section runs on the solutions
+  {
+    const okAt = (lp: number) => ev(Math.exp(lp)) !== null;
+    const edge = (bad: number, good: number) => { for (let k = 0; k < 30 && Math.abs(good - bad) > tol; k++) { const m = (bad + good) / 2; if (okAt(m)) good = m; else bad = m; } return good; };
+    if (bi > 0 && !okAt(a)) a = edge(a, Math.log(ps[bi]));
+    if (bi < ps.length - 1 && !okAt(c)) c = edge(c, Math.log(ps[bi]));
+  }
   const g = 0.381966;
   let x1 = a + g * (c - a), x2 = c - g * (c - a), f1 = cop(x1), f2 = cop(x2);
   for (let k = 0; k < 30 && c - a > tol; k++) {
@@ -539,7 +640,7 @@ function media(i: Inputs, r: Result): void {
 /** the compressor model of the inputs where it applies: the single-stage cycle without the economizer */
 export const cmpOn = (i: Inputs) => i.cmpMode === 'model' && i.cyc === 'single' && i.eco !== 'on' && !!cmpById(i.cmp);
 function mOpts(i: Inputs, f: Fluid): MOpts {
-  return { f, eta: i.eta, eta2: i.eta2, cmp: i.cyc === 'single' && cmpOn(i) ? cmpById(i.cmp) : undefined, fid: pureId(f.spec), SH: i.SH, dTe: i.srcM === 'air' ? 0 : i.dTe, dTc: i.dTc, sc: i.scMin, scW: i.scMode === 'water' && i.sinkM !== 'steam', eps: i.ihx === 'on' ? i.eps : 0,
+  return { f, eta: i.eta, eta2: i.eta2, cmp: i.cyc === 'single' && cmpOn(i) ? cmpById(i.cmp) : undefined, fid: pureId(f.spec), SH: evOut(i, i.SH, i.ihx === 'on' && i.eps > 0), dTe: i.srcM === 'air' ? 0 : i.dTe, dTc: i.dTc, sc: i.scMin, scW: i.scMode === 'water' && i.sinkM !== 'steam', eps: i.ihx === 'on' ? i.eps : 0,
     eco: i.eco === 'on' && f.pure ? { mode: i.pmMode, Tm: i.Tm } : null, TdMax: i.TdMax + TK };
 }
 /** one machine at the given or the optimum high pressure */
@@ -554,8 +655,20 @@ function machine(i: Inputs, o: MOpts, b: Bounds, pFixed: number | null, around?:
   const fin = (opt: OptOut<Mach>): { m: Mach; opt: OptOut<Mach> } => {
     if (!mix || quick) return { m: opt.best, opt };
     hintPe = opt.best.pe;
-    const pl = polish(fn, opt.p, machineAt(o, b, opt.p, { pe: opt.best.pe }), pMax);
-    return { m: pl.best, opt: { ...opt, p: pl.p, best: pl.best } };
+    // the exact states at an optimum on the edge of the solutions (found on the grid of the search, a step on the
+    // safe side) may fall just outside it: the pressure steps into the window by up to 1.6 %, the better side first
+    let p0 = opt.p, m0: Mach | null = null, e0: unknown = null;
+    const tryAt = (p: number) => { try { return machineAt(o, b, p, { pe: opt.best.pe }); } catch (e) { if (!(e instanceof Fail)) throw e; e0 ??= e; return null; } };
+    m0 = tryAt(p0);
+    for (const d of [1e-3, 2e-3, 4e-3, 8e-3, 16e-3]) {
+      if (m0) break;
+      const got = [p0 * (1 + d), p0 * (1 - d)].filter(p => p <= pMax).map(p => ({ p, m: tryAt(p) })).filter(x => x.m) as { p: number; m: Mach }[];
+      if (got.length) { const g = got.reduce((a, c) => (c.m.COP > a.m.COP ? c : a)); p0 = g.p; m0 = g.m; }
+    }
+    if (!m0) throw e0;
+    const pl = polish(fn, p0, m0, pMax);
+    const sweep = pl.p === opt.p ? opt.sweep : [...opt.sweep.filter(q => q.p !== pl.p), { p: pl.p, COP: pl.best.COP, T2: pl.best.T2 }].sort((x, y) => x.p - y.p);
+    return { m: pl.best, opt: { ...opt, p: pl.p, best: pl.best, sweep } };
   };
   if (around) {
     // warm start (iterations of a chain): a narrow range around the previous optimum, the full range if it hits an end
@@ -678,7 +791,7 @@ function assembleSingle(i: Inputs, f: Fluid, m: Mach, b: Bounds, mrSet?: number)
   const ED: EdItem[] = Object.entries(sg).map(([key, s]) => ({ key, ed: T0 * s }));
   const ExSink = mw * (K.dh - T0 * K.ds), ExSrc = ms * (S.dh - T0 * S.ds);
   const Wt = m.W * mr, EDtot = ED.reduce((a, e) => a + e.ed, 0);
-  const circ: Circuit = { key: 'A', fluid: f.name, spec: f.spec, pts, segs: m.segs, m: mr, pe: m.pe, pc: m.pc, pm: m.pm, W: Wt, Qh: Qhw, Qe };
+  const circ: Circuit = { key: 'A', fluid: f.name, spec: f.spec, pts, segs: m.segs, m: mr, pe: m.pe, pc: m.pc, pm: m.pm, W: Wt, Qh: Qhw, Qe, te: m.Te - TK };
   { const sat = f.iso(m.pc).sat; if (sat) circ.sc = sat.Tb - TK - pts['3'].T; }
   const hx = hxSingle(f, circ, b, m, 'A', Qhw, Qe);
   const r: Result = { ok: true, warn: [], cyc: i.cyc, COP: m.COP, Qh: Qhw, Qe, W: Wt, ms, mw, T2max: m.T2, circuits: [circ], hx,
@@ -719,7 +832,11 @@ function warnings(i: Inputs, r: Result, f: Fluid): void {
   if (r.circuits.some(c => c.pts['3x'] && c.pts['3'].h - c.pts['3x'].h <= 1)) r.warn.push('w.ihx0');
   for (const c of r.circuits) {
     const P = c.pts, s = P['1'];
-    if (s && s.x !== null && s.x < 1) r.warn.push('w.wet');
+    // a suction within 1 J/kg of the dew point is saturated vapour (the IHX drying a wet outlet exactly)
+    if (s && s.x !== null && s.x < 0.99999 && !r.warn.includes('w.wet')) r.warn.push('w.wet');
+    // a wet evaporator outlet that the IHX dries only just: the result sits on that limit
+    const e1 = P['1e'];
+    if (e1 && e1.x !== null && e1.x < 1 - 1e-6 && s && c.te !== undefined && (s.x !== null || s.T - c.te < 0.05) && !r.warn.includes('w.ihxlim')) r.warn.push('w.ihxlim');
     // an overhanging fluid (R1336mzz(Z), R1233zd(E) …) with little superheat: the compression ends in the two-phase region
     for (const id of ['2', '2L']) { const d = P[id]; if (d && d.x !== null && d.x < 0.999 && !r.warn.includes('w.wetd')) r.warn.push('w.wetd'); }
     // an economizer without flash vapour (the liquid is already colder than the saturation of the intermediate
@@ -737,27 +854,29 @@ function named<T>(c: 'L' | 'H', fn: () => T): T {
 }
 function cascadeAt(i: Inputs, fL: Fluid, fH: Fluid, b: Bounds, pcL: number, pcH: number, hint?: { peL?: number; peH?: number }): Cas {
   const IcL = fL.iso(pcL), IcH = fH.iso(pcH), satL = IcL.sat;
-  const epsL = i.ihxL === 'on' ? i.epsL : 0, epsH = i.ihx === 'on' ? i.eps : 0;
+  const epsL = i.ihxL === 'on' ? i.epsL : 0, epsH = i.ihx === 'on' ? i.eps : 0, oL = evOut(i, i.SH, epsL > 0), oH = evOut(i, i.SH2, epsH > 0);
   let h3L = satL ? IcL.hT(satL.Tb - i.SCL) : IcL.hT(b.src(1) + 20);
   if (satL && i.SCL <= 0) h3L = satL.hb;
   let h4L = h3L, h4H = IcH.hT(b.sink(0) + i.dTc), peL = hint?.peL ?? NaN, peH = hint?.peH ?? NaN;
   let evL!: Evap, evH!: Evap, h1L = 0, h2L = 0, qL = 0, h1H = 0, h2H = 0, h3H = 0, qH = 0;
   for (let it = 0; it < 60; it++) {
-    evL = named('L', () => evapSolve(fL, h4L, b.src, i.SH, i.dTe, epsL > 0, Number.isFinite(peL) ? peL : undefined, b.Te));
+    evL = named('L', () => evapSolve(fL, h4L, b.src, oL, i.dTe, epsL > 0, Number.isFinite(peL) ? peL : undefined, b.Te));
     if (evL.pe >= pcL) throw new Fail('err.casL');
+    if (epsL > 0) ihxDry(oL, IcL, evL, h3L, epsL);
     qL = epsL > 0 ? ihxQ(IcL, evL.I, h3L, evL.h1e, 1, 1, epsL) : 0;
-    h1L = evL.h1e + qL; h2L = compress(evL.I, IcL, h1L, i.eta).h2;
+    h1L = dry(oL, evL.I, evL.h1e + qL); h2L = compress(evL.I, IcL, h1L, i.eta).h2;
     if (h2L <= h3L) throw new Fail('err.casL');
     const hh2L = h2L, hh3L = h3L;
     const cas = (x: number) => IcL.Th(hh3L + x * (hh2L - hh3L));
-    evH = named('H', () => evapSolve(fH, h4H, cas, i.SH2, i.dTcas, epsH > 0, Number.isFinite(peH) ? peH : undefined));
+    evH = named('H', () => evapSolve(fH, h4H, cas, oH, i.dTcas, epsH > 0, Number.isFinite(peH) ? peH : undefined));
     if (evH.pe >= pcH) throw new Fail('err.casH');
     const scW = i.scMode === 'water' && i.sinkM !== 'steam';
     if (epsH > 0) {
-      const e = evH, F = (qq: number) => ihxQ(IcH, e.I, gcSolve(IcH, compress(e.I, IcH, e.h1e + qq, i.eta2).h2, b.sink, i.dTc, i.scMin, scW), e.h1e, 1, 1, epsH);
+      const e = evH, F = (qq: number) => ihxQ(IcH, e.I, gcSolve(IcH, compress(e.I, IcH, dry(oH, e.I, e.h1e + qq), i.eta2).h2, b.sink, i.dTc, i.scMin, scW), e.h1e, 1, 1, epsH);
+      ihxDry(oH, IcH, evH, Math.max(h4H, IcH.hT(b.sink(1))), epsH);
       qH = ihxFix(F, ihxQ(IcH, evH.I, Math.max(h4H, IcH.hT(b.sink(1))), evH.h1e, 1, 1, epsH));
     } else qH = 0;
-    h1H = evH.h1e + qH; h2H = compress(evH.I, IcH, h1H, i.eta2).h2; h3H = gcSolve(IcH, h2H, b.sink, i.dTc, i.scMin, i.scMode === 'water' && i.sinkM !== 'steam');
+    h1H = dry(oH, evH.I, evH.h1e + qH); h2H = compress(evH.I, IcH, h1H, i.eta2).h2; h3H = gcSolve(IcH, h2H, b.sink, i.dTc, i.scMin, i.scMode === 'water' && i.sinkM !== 'steam');
     const h4Hn = h3H - qH, h4Ln = h3L - qL;
     // low side above its critical pressure: cooled down to the high-side inlet plus the approach
     const h3Ln = satL ? h3L : IcL.hT(evH.I.Th(h4Hn) + i.dTcas);
@@ -766,8 +885,8 @@ function cascadeAt(i: Inputs, fL: Fluid, fH: Fluid, b: Bounds, pcL: number, pcH:
     peL = evL.pe; peH = evH.pe; h4H = h4Hn; h4L = h4Ln; h3L = h3Ln;
     if (done) break;
   }
-  if (epsH > 0) ihxCheck(qH, ihxQ(IcH, evH.I, h3H, evH.h1e, 1, 1, epsH));
-  if (epsL > 0) ihxCheck(qL, ihxQ(IcL, evL.I, h3L, evL.h1e, 1, 1, epsL));
+  if (epsH > 0) { ihxCheck(qH, ihxQ(IcH, evH.I, h3H, evH.h1e, 1, 1, epsH)); ihxWet(oH, IcH, evH.I, h3H, h3H - qH, evH.h1e, h1H); }
+  if (epsL > 0) { ihxCheck(qL, ihxQ(IcL, evL.I, h3L, evL.h1e, 1, 1, epsL)); ihxWet(oL, IcL, evL.I, h3L, h3L - qL, evL.h1e, h1L); }
   const ptsOf = (ev: Evap, Ic: Isobar, h1: number, h2: number, h3: number, q: number, h4: number, eps: number): Mach => {
     const Il = ev.I, ih = eps > 0;
     const pts: Record<string, Pt> = { '1e': mkPt('1e', Il, ev.h1e, 1), '1': mkPt('1', Il, h1, 1), '2': mkPt('2', Ic, h2, 1), '3': mkPt('3', Ic, h3, 1),
@@ -801,6 +920,7 @@ function solveCascade(i: Inputs): Solved {
     return { c: opt.best, opt };
   };
   let res: { c: Cas; opt: OptOut<Cas> | null }, sweepL: SweepPt[] | null = null, poptL: number | null = null;
+  let lLo = 0, lHi = Infinity;                   // range of the low-circuit pressure search
   // a fixed high pressure: "not even at p max" means "not at this pressure"
   const fixedGc = <T>(fn: () => T): T => { try { return fn(); } catch (e) { if (i.pMode === 'fixed' && e instanceof Fail && e.code === 'err.gcp') throw new Fail('err.gc'); throw e; } };
   if (i.pLMode === 'fixed') res = fixedGc(() => searchMode(mix, () => lowHi(i.pcL * 1e5, false)));
@@ -808,6 +928,7 @@ function solveCascade(i: Inputs): Solved {
     // low-circuit pressure: from condensation just above the source to the high limit
     const lo = Math.max(fL.pDew(b.src(1) + i.dTe) || 1e5, 1e5);
     const hi = Math.min(i.pMax * 1e5, Number.isFinite(fL.pc) ? Math.max(fL.pc * 0.99, lo * 1.5) : i.pMax * 1e5);
+    lLo = lo * 1.02; lHi = hi;
     const o2 = fixedGc(() => searchMode(mix, () => optimize(p => lowHi(p).c, lo * 1.02, hi, 10, 1e-4)));
     sweepL = o2.sweep; poptL = o2.p;
     res = searchMode(mix, () => lowHi(o2.p, false));
@@ -816,16 +937,44 @@ function solveCascade(i: Inputs): Solved {
   {
     const pH = res.opt ? res.opt.p : i.pc * 1e5, pL = poptL ?? i.pcL * 1e5;
     hint = { peL: res.c.L.pe, peH: res.c.H.pe };
-    let c0 = at(pL, pH), pHf = pH;
-    if (mix && res.opt) { const pl = polish(p => at(pL, p), pH, c0, i.pMax * 1e5); c0 = pl.best; pHf = pl.p; }
-    res = { c: c0, opt: res.opt ? { ...res.opt, p: pHf, best: c0 } : null };
+    // an optimum at the edge of a narrow window of solutions (the search keeps the grid evaporating pressure, a step
+    // on the safe side): the exact states may fall just outside it, so the pressures step into the window, the low one
+    // first, then the high one, by up to 1.6 %, inside the search ranges; of the two directions of a step size the
+    // better COP; the point taken joins the pressure curves
+    const pHlo = pLow(fH, b.sink(0) + i.dTc, 1e5), pHhi = i.pMax * 1e5;
+    const exact = (): { c: Cas; pL: number; pH: number } => {
+      let e0: unknown = null;
+      const tryAt = (l: number, h: number) => { try { return { c: at(l, h), pL: l, pH: h }; } catch (e) { if (!(e instanceof Fail)) throw e; e0 ??= e; hint = { peL: res.c.L.pe, peH: res.c.H.pe }; return null; } };
+      const r0 = tryAt(pL, pH); if (r0) return r0;
+      for (const side of ['L', 'H'] as const) {
+        if ((side === 'L' && i.pLMode === 'fixed') || (side === 'H' && !res.opt)) continue;
+        for (const d of [1e-3, 2e-3, 4e-3, 8e-3, 16e-3]) {
+          const got = [1 + d, 1 - d].map(k => {
+            const l = side === 'L' ? pL * k : pL, h = side === 'H' ? pH * k : pH;
+            if (side === 'L' && (l < lLo || l > lHi)) return null;
+            if (side === 'H' && (h < pHlo || h > pHhi)) return null;
+            return tryAt(l, h);
+          }).filter(x => x !== null);
+          if (got.length) return got.reduce((a, c) => (c.c.COP > a.c.COP ? c : a));
+        }
+      }
+      throw e0;
+    };
+    const ex = exact();
+    let c0 = ex.c, pHf = ex.pH;
+    if (poptL !== null && ex.pL !== poptL) {
+      poptL = ex.pL;
+      if (sweepL) { sweepL = [...sweepL.filter(q => q.p !== ex.pL), { p: ex.pL, COP: ex.c.COP, T2: ex.c.T2 }].sort((x, y) => x.p - y.p); }
+    }
+    if (mix && res.opt) { const pl = polish(p => at(ex.pL, p), ex.pH, c0, i.pMax * 1e5); c0 = pl.best; pHf = pl.p; }
+    res = { c: c0, opt: res.opt ? { ...res.opt, p: pHf, best: c0, sweep: [...res.opt.sweep.filter(q => q.p !== pHf), { p: pHf, COP: c0.COP, T2: c0.T2 }].sort((x, y) => x.p - y.p) } : null };
   }
   const c = res.c, T0 = i.T0 + TK, { S, K } = sides(i, b);
   const mH = i.Qh * 1e3 / c.H.Qh, mL = c.mL * mH;
   const mw = i.Qh * 1e3 / K.dh, Qe = c.L.Qe * mL, ms = Qe / S.dh;
   const scale = (m: Mach, k: number) => { const o: Record<string, Pt> = {}; for (const [id, q] of Object.entries(m.pts)) o[id] = { ...q, m: q.m * k }; return o; };
-  const cL: Circuit = { key: 'L', fluid: fL.name, spec: fL.spec, pts: scale(c.L, mL), segs: c.L.segs, m: mL, pe: c.L.pe, pc: c.L.pc, W: c.L.W * mL, Qe, Qh: c.L.Qh * mL };
-  const cH: Circuit = { key: 'H', fluid: fH.name, spec: fH.spec, pts: scale(c.H, mH), segs: c.H.segs, m: mH, pe: c.H.pe, pc: c.H.pc, W: c.H.W * mH, Qe: c.H.Qe * mH, Qh: i.Qh * 1e3 };
+  const cL: Circuit = { key: 'L', fluid: fL.name, spec: fL.spec, pts: scale(c.L, mL), segs: c.L.segs, m: mL, pe: c.L.pe, pc: c.L.pc, W: c.L.W * mL, Qe, Qh: c.L.Qh * mL, te: c.L.Te - TK };
+  const cH: Circuit = { key: 'H', fluid: fH.name, spec: fH.spec, pts: scale(c.H, mH), segs: c.H.segs, m: mH, pe: c.H.pe, pc: c.H.pc, W: c.H.W * mH, Qe: c.H.Qe * mH, Qh: i.Qh * 1e3, te: c.H.Te - TK };
   const ED: EdItem[] = [];
   const add = (pre: string, sg: Record<string, number>, k: number, skip: string[]) => { for (const [key, s] of Object.entries(sg)) if (!skip.includes(key)) ED.push({ key: pre + key, ed: T0 * s * k }); };
   add('L.', c.L.sgen, mL, ['GC']); add('H.', c.H.sgen, mH, ['EVAP']);
@@ -922,7 +1071,7 @@ function solveChain(i: Inputs): Solved {
     const pts: Record<string, Pt> = {};
     for (const [id, q] of Object.entries(m.pts)) pts[id] = { ...q, m: q.m * mr };
     const key = 'M' + (k + 1);
-    const c: Circuit = { key, fluid: f.name, spec: f.spec, pts, segs: m.segs, m: mr, pe: m.pe, pc: m.pc, W: Wk, Qh: Qhk, Qe: Qek };
+    const c: Circuit = { key, fluid: f.name, spec: f.spec, pts, segs: m.segs, m: mr, pe: m.pe, pc: m.pc, W: Wk, Qh: Qhk, Qe: Qek, te: m.Te - TK };
     circuits.push(c);
     const b = srcSink(i, sI(k), sO(k), Tw[k].i, Tw[k].o);
     hx.push(...hxSingle(f, c, b, m, key, Qhk, Qek).map(h => ({ ...h, key: key + '.' + h.key })));
