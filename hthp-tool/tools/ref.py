@@ -63,16 +63,27 @@ def case(c):
     h4 = h_pT(A, pc, c['Twi'] + c['dTc']); q = 0
     for it in range(30):
         pe, h1e = evap(h4)
-        for j in range(30):
+        def F(q):
             h1 = h1e + q
             h2 = h1 + (h_ps(A, pc, s_ph(A, pe, h1)) - h1) / c['eta']
             h3 = gc(h2)
-            qn = 0
-            if eps > 0:
-                T3, T1 = T_ph(A, pc, h3), T_ph(A, pe, h1e)
-                qn = eps * min(h3 - h_pT(A, pc, T1), h_pT(A, pe, T3) - h1e) if T3 > T1 else 0
-            if abs(qn - q) < 0.01: q = qn; break
+            if eps <= 0: return 0
+            T3, T1 = T_ph(A, pc, h3), T_ph(A, pe, h1e)
+            return eps * min(h3 - h_pT(A, pc, T1), h_pT(A, pe, T3) - h1e) if T3 > T1 else 0
+        conv = False
+        for j in range(30):
+            qn = F(q)
+            if abs(qn - q) < 0.01: q = qn; conv = True; break
             q = qn
+        if not conv:
+            # below pc the substitution can oscillate between two states: bisection on F(q) - q, which falls with q
+            lo, hi = 0.0, F(0.0)
+            for _ in range(80):
+                m = (lo + hi) / 2
+                if F(m) > m: lo = m
+                else: hi = m
+                if hi - lo < 0.005: break
+            q = F(hi)
         h1 = h1e + q; h2 = h1 + (h_ps(A, pc, s_ph(A, pe, h1)) - h1) / c['eta']; h3 = gc(h2)
         h4n = h3 - q
         if abs(h4n - h4) < 0.05: h4 = h4n; break
@@ -87,5 +98,8 @@ CASES = [
     dict(ids=['R134a'], w=[1], pc=45, Tsi=35, Tso=30, dTe=5, SH=10, Twi=70, Two=130, dTc=3, eta=0.7, eps=0.3),
     dict(ids=['R290', 'R601'], w=[0.9, 0.1], pc=50, Tsi=35, Tso=30, dTe=5, SH=10, Twi=70, Two=130, dTc=3, eta=0.7),
     dict(ids=['R290', 'R600'], w=[0.7, 0.3], pc=40, Tsi=45, Tso=25, dTe=4, SH=8, Twi=60, Two=120, dTc=3, eta=0.7),
+    # below pc with the IHX: the plain substitution on the IHX duty oscillates here (bisection takes over)
+    dict(ids=['R290'], w=[1], pc=33.65, Tsi=35, Tso=30, dTe=5, SH=5, Twi=40, Two=90, dTc=5, eta=0.7, eps=0.5),
+    dict(ids=['R290'], w=[1], pc=32.5, Tsi=35, Tso=30, dTe=5, SH=5, Twi=40, Two=90, dTc=5, eta=0.7, eps=0.5),
 ]
 print(json.dumps([case(c) for c in CASES], indent=1))
