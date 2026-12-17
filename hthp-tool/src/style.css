@@ -640,3 +640,4 @@ details.spc[open] > summary { margin-bottom: 8px; }
 .menu > button.ico{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:5px 8px}
 .menu > button.ico .lbl{display:none}
 @media (max-width: 600px), (max-width: 900px) and (max-height: 500px){.menu > button.ico{justify-content:flex-start;padding:5px 12px}.menu > button.ico .lbl{display:inline}}
+.cmpload { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }

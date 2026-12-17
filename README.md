@@ -27,9 +27,9 @@ npm run build      # -> dist/index.html
 
 ## Compressor models / Моделі компресорів
 
-The public versions give the compressor by its isentropic efficiency. Manufacturers' compressor models (EN 12900 polynomials from their selection software) are **not** included: their data may not be redistributed. In the CO₂ calculation tool you can load your own compressor models file on the Settings tab ([format](co2-tool/docs/compressor-file.md)); it stays in your browser.
+The public versions give the compressor by its isentropic efficiency. Manufacturers' compressor models (EN 12900 polynomials from their selection software) are **not** included: their data may not be redistributed. Both the CO₂ and the HTHP tool can load your own compressor models file; it stays in your browser. How to make one from the EN 12900 polynomials of your compressors: [compressor-files](compressor-files/).
 
-Публічні версії задають компресор ізоентропним ККД. Моделі компресорів виробників (поліноми EN 12900 з їхніх програм підбору) **не** входять: їхні дані не можна поширювати. У CO₂ calculation tool можна завантажити власний файл моделей компресорів на вкладці «Налаштування» ([формат](co2-tool/docs/compressor-file.md)); він лишається у вашому браузері.
+Публічні версії задають компресор ізоентропним ККД. Моделі компресорів виробників (поліноми EN 12900 з їхніх програм підбору) **не** входять: їхні дані не можна поширювати. Обидві програми, CO₂ і HTHP, можуть завантажити власний файл моделей компресорів; він лишається у вашому браузері. Як зробити його з поліномів EN 12900 ваших компресорів: [compressor-files](compressor-files/).
 
 ## Licence
 

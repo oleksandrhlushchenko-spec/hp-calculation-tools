@@ -13,7 +13,9 @@
 - **Підбір холодоагенту:** перебір чистих речовин і сумішей з фільтрами класу безпеки, GWP і мінімального тиску кипіння.
 - Діаграми p-h і T-s, профілі теплообмінників, ексергетичний аналіз, трубопроводи, звіт PDF і Excel.
 
-> **Публічна версія (MIT).** Компресор задається ізоентропним ККД; моделі компресорів виробників не входять (їхні дані не можна поширювати).
+> **Публічна версія (MIT).** Моделі компресорів виробників не входять (їхні дані не можна поширювати): компресор задається ізоентропним ККД або моделлю з власного файлу, завантаженого в групі «Компресор» → «Модель з бази» (як зробити файл — [compressor-files](../compressor-files/), формат — [docs/compressor-file.md](docs/compressor-file.md)). Файл не надсилається нікуди й зберігається лише в браузері.
+>
+> **Public edition (MIT).** Manufacturers' compressor models are not included (their data may not be redistributed): the compressor is given by its isentropic efficiency or by a model from your own file, loaded in the Compressor group → Model from the database (how to make the file: [compressor-files](../compressor-files/); format: [docs/compressor-file.md](docs/compressor-file.md)). The file is not sent anywhere and stays in the browser.
 
 ## Збірка та перевірка
 

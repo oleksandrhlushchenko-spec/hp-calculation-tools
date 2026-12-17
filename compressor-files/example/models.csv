@@ -1,0 +1,3 @@
+maker,model,series,kind,refrigerant,displacement_m3h,rating_superheat_K,rating_suction_gas_C,rating_subcooling_K,motor_max_power_kW,f_min_Hz,f_max_Hz,suction_connection,suction_od_mm,discharge_connection,discharge_od_mm,limits_label,source
+Example,EX-T12,EX-T,T,R744,12,10,,,,30,70,"7/8""",22.2,"5/8""",15.9,,"Made-up example data, not a real compressor"
+Example,EX-R25,EX-R,S,R134a,25,,20,0,9.5,30,60,"1 3/8""",35,"7/8""",22,,"Made-up example data, not a real compressor"

@@ -8,6 +8,10 @@ sent anywhere; the loaded models are kept in the browser's local storage until r
 **Налаштування** → *Завантажити файл моделей компресорів…*. Файл нікуди не надсилається; дані зберігаються лише в цьому
 браузері, доки їх не прибрати.
 
+To make the file from a table of EN 12900 polynomials, use [compressor-files](../../compressor-files/) (a template
+and a Python script that writes the files for both tools). / Зробити файл з таблиці поліномів EN 12900 допоможе
+[compressor-files](../../compressor-files/): шаблон і скрипт Python, що пише файли для обох програм.
+
 ## Format
 
 JSON, UTF-8. A made-up example: [compressor-file-example.json](compressor-file-example.json).
