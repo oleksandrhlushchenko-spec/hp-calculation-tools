@@ -1,0 +1,12 @@
+model,x_axis,y_axis,x,y
+EX-T12,to,pd,-15,45
+EX-T12,to,pd,5,60
+EX-T12,to,pd,15,75
+EX-T12,to,pd,15,130
+EX-T12,to,pd,-15,120
+EX-R25,to,tc,-20,25
+EX-R25,to,tc,10,25
+EX-R25,to,tc,20,35
+EX-R25,to,tc,20,70
+EX-R25,to,tc,5,70
+EX-R25,to,tc,-20,50

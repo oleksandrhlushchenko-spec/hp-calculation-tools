@@ -1,7 +1,7 @@
 // Application shell: input rail, KPI strip, tabs. Every change of an input is sent to the calculation worker
 // (CoolProp in WebAssembly); the page shows the latest answer.
 import { DEFAULTS, cmpOn, type Inputs, type Result, type CycleType, type CmpRow } from '../core/cycle';
-import { CMP_KINDS, CMP_SRC, cmpById, cmpMakers, cmpList, cmpDefault, type Cmp, type CmpKind } from '../core/comp';
+import { CMP_KINDS, CMP_SRC, CMPS, cmpById, cmpMakers, cmpList, cmpDefault, parseCmpFile, addCmps, clearCmps, cmpFile, type Cmp, type CmpKind, type CmpFile } from '../core/comp';
 import { FLUIDS, onBeat, CLASSES, specName, specSafety, normSpec, type FluidSpec, type SafetyClass } from '../core/fluid';
 import { compute, type CalcOut } from '../core/engine';
 import { heAddr, heGo, heSave, heButtons, heNormUrl } from './he';
@@ -35,10 +35,20 @@ try {
   const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
   if (saved?.inp) { st.inp = { ...clone(DEFAULTS), ...saved.inp }; st.tab = saved.tab ?? st.tab; st.mode = saved.mode === 'sel' || saved.tab === 'sel' ? 'sel' : 'calc'; if (st.tab === 'sel') st.tab = 'scheme'; st.lang = saved.lang ?? st.lang; st.open = { ...st.open, ...(saved.open ?? {}) }; st.theme = saved.theme; st.mix = saved.mix ?? {}; st.sel = { ...st.sel, ...(saved.sel ?? {}) }; for (const k of ['fluid', 'fluidL'] as const) if (!st.inp[k]?.ids?.some(id => FLUIDS.some(f => f.id === id))) st.inp[k] = clone(DEFAULTS[k]); if (saved.selSort?.k in SEL_DESC) st.selSort = saved.selSort; if (!FLUIDS.some(f => f.id === st.sel.main && !f.nomix)) st.sel.main = 'R290'; if (CMP_KINDS.includes(saved.cmpTy)) st.cmpTy = saved.cmpTy; if (typeof saved.cmpMk === 'string') st.cmpMk = saved.cmpMk; if (saved.cmpSort?.k) st.cmpSort = saved.cmpSort; if (saved.pipe) st.pipe = { ...PIPE_DEFAULT, ...saved.pipe }; if (saved.perf) st.perf = saved.perf; if (typeof saved.heUrl === 'string') st.heUrl = saved.heUrl; }
 } catch { /* fresh start */ }
-// the chosen model leads its kind and maker; an unknown model falls back to the default
-{ const c = cmpById(st.inp.cmp) ?? cmpById(DEFAULTS.cmp); if (c) { st.inp.cmp = c.id; st.cmpTy = c.ty; if (st.cmpMk && st.cmpMk !== c.mk) st.cmpMk = c.mk; } }
-// public edition: no compressor models, the efficiency is always given
-st.inp.cmpMode = 'eta';
+// compressor models loaded by the user from their own files (the public edition ships none): kept in this browser
+// apart from the calculation state
+const CMP_KEY = 'hthptool.cmp.v1';
+if (typeof document !== 'undefined') try { const f = JSON.parse(localStorage.getItem(CMP_KEY) || 'null') as CmpFile | null; if (f && Array.isArray(f.list)) addCmps(f); } catch { /* storage is optional */ }
+/** stores the loaded models; false when the browser refuses (they then stay until the page is reloaded) */
+const saveCmp = (): boolean => { try { if (CMPS.length) localStorage.setItem(CMP_KEY, JSON.stringify(cmpFile())); else localStorage.removeItem(CMP_KEY); return true; } catch { return false; } };
+/** the chosen model leads its kind and maker; an unknown one falls back to a model of a kind that has some */
+function fixCmp(): void {
+  const c = cmpById(st.inp.cmp) ?? cmpById(DEFAULTS.cmp);
+  if (c) { st.inp.cmp = c.id; st.cmpTy = c.ty; if (st.cmpMk && st.cmpMk !== c.mk) st.cmpMk = c.mk; return; }
+  const ty = cmpList(st.cmpTy).length ? st.cmpTy : CMP_KINDS.find(k => cmpList(k).length);
+  st.cmpMk = ''; if (ty) st.cmpTy = ty; st.inp.cmp = ty ? cmpDefault(ty)?.id ?? '' : '';
+}
+fixCmp();
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* ignore */ } };
 
 // ---------------------------------------------------------------- inputs
@@ -73,8 +83,9 @@ const GROUPS: Group[] = [
     { k: 'dTc', label: 'f.dTc', min: 0.5, max: 20, step: 0.5, unit: 'K', dec: 1 }, { k: 'scMin', label: 'f.scMin', min: 0, max: 20, step: 0.5, unit: 'K', dec: 1 },
     { k: 'Qh', label: 'f.Qh', min: 0.1, max: 100000, step: 1, unit: 'u.kW', dec: 1, when: i => !mdlOn(i) }], ro: 'sink',
     seg: { key: 'scMode', opts: [['water', 'm.scW'], ['min', 'm.scMin']], end: 'f.scMode', when: wSink } },
-  { g: 'g.comp',
-    items: [{ k: 'eta', label: 'f.eta', min: 0.2, max: 1, step: 0.01, unit: '', dec: 3, when: i => !mdlOn(i) }, { k: 'eta2', label: 'f.eta2', min: 0.2, max: 1, step: 0.01, unit: '', dec: 3, when: i => isCas(i) || ecoOn(i) }], ro: 'cmp' },
+  { g: 'g.comp', seg: { key: 'cmpMode', opts: [['eta', 'm.cmpEta'], ['model', 'm.cmpModel']] }, box: 'cmp',
+    items: [{ k: 'cmpN', label: 'f.cmpN', min: 1, max: 50, step: 1, unit: 'u.pcs', dec: 0, when: mdlOn }, { k: 'cmpF', label: 'f.cmpF', min: 20, max: 120, step: 1, unit: 'u.hz', dec: 0, when: mdlOn },
+      { k: 'eta', label: 'f.eta', min: 0.2, max: 1, step: 0.01, unit: '', dec: 3, when: i => !mdlOn(i) }, { k: 'eta2', label: 'f.eta2', min: 0.2, max: 1, step: 0.01, unit: '', dec: 3, when: i => isCas(i) || ecoOn(i) }], ro: 'cmp' },
   { g: 'g.pres', seg: { key: 'pMode', opts: [['fixed', 'm.fixed'], ['opt', 'm.opt']] }, items: [{ k: 'pc', label: 'f.pc', min: 1, max: 300, step: 0.5, unit: 'u.bar', dec: 2, when: i => i.pMode === 'fixed' },
     { k: 'pMax', label: 'f.pMax', min: 5, max: 300, step: 1, unit: 'u.bar', dec: 1 }, { k: 'TdMax', label: 'f.TdMax', min: 50, max: 400, step: 1, unit: '°C', dec: 0 }], ro: 'pres' },
   { g: 'g.ihx', chk: 'ihx', items: [{ k: 'eps', label: 'f.eps', min: 0, max: 1, step: 0.01, unit: '', dec: 2 }] },
@@ -120,14 +131,50 @@ function fluidBox(key: 'fluid' | 'fluidL'): string {
 }
 /** the compressor model: kind, maker, model (the count and the frequency are ordinary fields) */
 function cmpBox(): string {
-  const i = st.inp, c = cmpById(i.cmp)!;
-  if (!cmpOn(i)) return `<p class="ro">${t('cmp.na')}</p>`;
+  const i = st.inp, c = cmpById(i.cmp);
+  // the models are not part of this page: the user loads a file of them, kept in this browser only
+  const load = `<div class="cmpload"><button type="button" class="lnk" data-cmpload="1">${t(CMPS.length ? 'cmp.more' : 'cmp.load')}</button>`
+    + (CMPS.length ? ` <button type="button" class="lnk" data-cmpclear="1">${t('cmp.clear')}</button>` : '')
+    + `${info(t('cmp.loadn'))}<input type="file" id="file-cmp" accept=".json,application/json" multiple hidden></div>`
+    + (cmpMsg ? `<p class="note" role="status">${esc(cmpMsg)}</p>` : '');
+  if (!CMPS.length) return `<p class="ro">${t('cmp.none')}</p>` + load;
+  if (!c) return load;
+  if (!cmpOn(i)) return `<p class="ro">${t('cmp.na')}</p>` + load;
   const mks = cmpMakers(st.cmpTy), list = cmpList(st.cmpTy, st.cmpMk || undefined).slice().sort((a, b) => a.mk.localeCompare(b.mk) || a.vol - b.vol);
-  let s = `<div class="fld fldw"><label for="cmp-ty">${t('cmp.kind')}</label><select id="cmp-ty" data-cmptys="1">` + CMP_KINDS.map(k => `<option value="${k}"${st.cmpTy === k ? ' selected' : ''}>${t('cmp.' + k)} · ${cmpList(k).length}</option>`).join('') + '</select></div>';
+  let s = `<div class="fld fldw"><label for="cmp-ty">${t('cmp.kind')}</label><select id="cmp-ty" data-cmptys="1">` + CMP_KINDS.filter(k => cmpList(k).length).map(k => `<option value="${k}"${st.cmpTy === k ? ' selected' : ''}>${t('cmp.' + k)} · ${cmpList(k).length}</option>`).join('') + '</select></div>';
   s += `<div class="fld fldw"><label for="cmp-mk">${t('cmp.mk')}</label><select id="cmp-mk" data-cmpmk="1"><option value="">${t('cmp.allmk')}</option>${mks.map(m => `<option value="${esc(m)}"${m === st.cmpMk ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></div>`;
   const opt = (x: Cmp) => `<option value="${esc(x.id)}"${x.id === c.id ? ' selected' : ''}>${st.cmpMk ? '' : esc(x.mk) + ' '}${esc(x.m)} · ${num(x.vol, 1)} ${t('u.m3h')}</option>`;
   s += `<div class="fld fldw"><label for="cmp-m">${t('cmp.model')}</label><select id="cmp-m" data-cmpm="1">${list.some(x => x.id === c.id) ? '' : `<option value="" selected>—</option>`}${list.map(opt).join('')}</select></div>`;
-  return s;
+  return s + load;
+}
+/** result of the last file load, shown under the button */
+let cmpMsg = '';
+/** compressor models from the user's files: added (the same kind, maker and model replaces), kept in the browser and
+ *  passed to the workers */
+async function loadCmpFiles(files: File[]): Promise<void> {
+  const msg: string[] = []; let n = 0, skipped = 0;
+  const before = CMPS.length;
+  for (const f of files) {
+    try { const r = parseCmpFile(await f.text()); addCmps(r.file); n += r.file.list.length; skipped += r.skipped; }
+    catch (e) { const k = (e as Error).message; msg.push(t('cmp.err.' + (k === 'json' || k === 'empty' ? k : 'format')).replace('{f}', f.name)); }
+  }
+  if (n) {
+    msg.unshift(t('cmp.ok').replace('{n}', String(n)).replace('{t}', String(CMPS.length)));
+    if (skipped) msg.push(t('cmp.skip').replace('{n}', String(skipped)));
+    if (!saveCmp()) msg.push(t('cmp.nostore'));
+    cmpSync();
+    if (!before || !cmpById(st.inp.cmp)) fixCmp();
+  }
+  cmpMsg = msg.join(' · ');
+  changed(true);
+}
+function dropCmps(): void {
+  clearCmps(); saveCmp(); cmpSync(); cmpMsg = ''; fixCmp(); changed(true);
+}
+/** the workers get the loaded models (a new worker gets them with its start) */
+function cmpSync(): void {
+  const m = { kind: 'db', db: cmpFile() };
+  worker?.postMessage(m); for (const p of pool) p.w.postMessage(m);
 }
 /** group titles that follow the inputs */
 const gTitle = (g: string, i: Inputs) => t(g === 'g.fluid' && isCas(i) ? 'g.fluidH' : g === 'g.src' && isAir(i) ? 'g.srcA' : g === 'g.sink' && isSteam(i) ? 'g.sinkS' : g === 'g.sink' && isAirS(i) ? 'g.sinkA' : g);
@@ -151,7 +198,7 @@ function rail(): string {
   }
   return s;
 }
-const TABS = ['scheme', 'ph', 'ts', 'hx', 'pres', 'ex', 'pts', 'pipe', 'mach'];
+const TABS = ['scheme', 'cmp', 'ph', 'ts', 'hx', 'pres', 'ex', 'pts', 'pipe', 'mach'];
 // short labels on the strip, the full name in the tooltip
 const kpi = (id: string, key: string) => `<div class="kpi" id="kc-${id}" title="${esc(t(key))}"><span class="kl">${ts(key)}</span><span class="kv" id="k-${id}">—</span></div>`;
 function shell(): void {
@@ -275,8 +322,10 @@ function workerMain(): void {
   ctx.onmessage = async e => {
     const d = e.data;
     if (d.kind === 'init') {
+      if (d.db) addCmps(d.db);
       try { await initCP(d.wasm); ctx.postMessage({ kind: 'ready' }); } catch (err) { ctx.postMessage({ kind: 'fail', err: String(err) }); }
-    } else if (d.kind === 'calc') { latest = d; if (!running) { running = true; setTimeout(run, 0); } }
+    } else if (d.kind === 'db') { clearCmps(); addCmps(d.db); }
+    else if (d.kind === 'calc') { latest = d; if (!running) { running = true; setTimeout(run, 0); } }
     else if (d.kind === 'sel') sel.start(d.id, d.inp, d.opts, d.from ?? 0, d.rows ?? []);
     else if (d.kind === 'sel1') { if (d.fresh) await reloadCP(); ctx.postMessage({ kind: 'sel1r', id: d.id, k: d.k, row: await evalSafe(d.inp, d.spec, d.peMin) }); }
     else if (d.kind === 'selstop') sel.stop(d.id);
@@ -335,7 +384,7 @@ async function spawn(): Promise<Worker> {
       else if (d.kind === 'selp' || d.kind === 'seld') { watch(null); selMsg(d); }
     };
     w.onerror = ev => rej(ev);
-    w.postMessage({ kind: 'init', wasm }, [wasm]);
+    w.postMessage({ kind: 'init', wasm, db: cmpFile() }, [wasm]);
   });
 }
 async function startEngine(): Promise<void> {
@@ -440,7 +489,7 @@ async function poolSpawn(): Promise<PoolW | null> {
       else if (d.kind === 'sel1r') poolDone(p, d.id, d.row);
     };
     w.onerror = () => { w.terminate(); res(null); };
-    w.postMessage({ kind: 'init', wasm }, [wasm]);
+    w.postMessage({ kind: 'init', wasm, db: cmpFile() }, [wasm]);
   });
 }
 /** keep the pool full: the missing workers start together */
@@ -1153,8 +1202,9 @@ function boot(): void {
       save(); pane();
     }
     else if ((el as HTMLSelectElement).dataset.flp) { const key = (el as HTMLSelectElement).dataset.flp as 'fluid'; st.inp[key] = { ids: [el.value], w: [1] }; changed(); }
-    else if ((el as HTMLSelectElement).dataset.cmptys) { const k = el.value as CmpKind; if (k !== st.cmpTy) { st.cmpTy = k; st.cmpMk = ''; st.inp.cmp = cmpDefault(k)!.id; } changed(true); }
-    else if ((el as HTMLSelectElement).dataset.cmpmk) { st.cmpMk = el.value; const c = cmpById(st.inp.cmp); if (st.cmpMk && c?.mk !== st.cmpMk) st.inp.cmp = cmpDefault(st.cmpTy, st.cmpMk)!.id; changed(true); }
+    else if (el.id === 'file-cmp') { const fl = Array.from((el as HTMLInputElement).files ?? []); el.value = ''; if (fl.length) void loadCmpFiles(fl); }
+    else if ((el as HTMLSelectElement).dataset.cmptys) { const k = el.value as CmpKind; if (k !== st.cmpTy && cmpDefault(k)) { st.cmpTy = k; st.cmpMk = ''; st.inp.cmp = cmpDefault(k)!.id; } changed(true); }
+    else if ((el as HTMLSelectElement).dataset.cmpmk) { st.cmpMk = el.value; const c = cmpById(st.inp.cmp), d0 = cmpDefault(st.cmpTy, st.cmpMk); if (st.cmpMk && c?.mk !== st.cmpMk && d0) st.inp.cmp = d0.id; changed(true); }
     else if ((el as HTMLSelectElement).dataset.cmpm) { if (cmpById(el.value)) { st.inp.cmp = el.value; changed(true); } }
     else if ((el as HTMLSelectElement).dataset.flc || (el as HTMLInputElement).dataset.flw) {
       // a mixture is calculated only once every chosen component has its share and the shares make 100 %
@@ -1183,7 +1233,9 @@ function boot(): void {
     if (d.cyc) { st.inp.cyc = d.cyc as CycleType; changed(true); }
     else if (d.pmat) { st.pipe.mat = d.pmat as PipeSet['mat']; save(); pane(); }
     else if (d.seg) { (st.inp[d.seg as keyof Inputs] as string) = d.val!; changed(true); }
-    else if (d.cmpty) { const k = d.cmpty as CmpKind; if (k !== st.cmpTy) { st.cmpTy = k; st.cmpMk = ''; st.inp.cmp = cmpDefault(k)!.id; } changed(true); }
+    else if (d.cmpty) { const k = d.cmpty as CmpKind; if (k !== st.cmpTy && cmpDefault(k)) { st.cmpTy = k; st.cmpMk = ''; st.inp.cmp = cmpDefault(k)!.id; } changed(true); }
+    else if (d.cmpload) (document.getElementById('file-cmp') as HTMLInputElement | null)?.click();
+    else if (d.cmpclear) dropCmps();
     else if (d.cpick) { const c = cmpById(d.cpick); if (c) { st.inp.cmp = c.id; changed(true); } }
     else if (d.csort) { const k = d.csort as CmpKey; st.cmpSort = st.cmpSort.k === k ? { k, desc: !st.cmpSort.desc } : { k, desc: CMP_DESC[k] }; save(); pane(); }
     else if (d.mix) {
