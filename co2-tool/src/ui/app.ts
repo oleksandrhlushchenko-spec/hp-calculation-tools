@@ -13,9 +13,9 @@ import { sheets, pages, type ReportData } from './report';
 import { exergyFlow } from './flow';
 import { winter, type WinRes } from '../core/winter';
 import { tabWin, winCheck, winTables, winRange } from './winter';
-import { cmpBox, tabSet, tabCmp, warnText, autoPick, stagesOf, cmpReport, stageName, kindOf, APK, APK_ALT, APK_MAN, autoSet, autoSer } from './cmp';
+import { cmpBox, tabSet, tabCmp, srcName, setLoadMsg, warnText, autoPick, stagesOf, cmpReport, stageName, kindOf, APK, APK_ALT, APK_MAN, autoSet, autoSer } from './cmp';
 import { autoSelect, bySeries, N_MAX, NV_MAX, type AutoSet } from '../core/autopick';
-import { models, type StageKey, type CmpType, type CmpSrc } from '../core/comp';
+import { models, parseCmpFile, addSources, removeSource, CMP_SRC, CMP_HAS, type StageKey, type CmpType, type CmpSrc, type CmpSource } from '../core/comp';
 
 type PMode = 'fixed' | 'opt' | 'optcop';
 declare const __APP_VERSION__: string;
@@ -28,6 +28,12 @@ const st: State = { inp: { ...DEFAULTS }, pMode: 'fixed', tab: 'scheme', lang: '
 const KEY = 'co2tool.v1';
 try { const s = JSON.parse(localStorage.getItem(KEY) || 'null'); if (s && s.inp) Object.assign(st, s, { inp: Object.fromEntries(Object.keys(DEFAULTS).map(k => [k, s.inp[k] ?? (DEFAULTS as unknown as Record<string, unknown>)[k]])) as unknown as Inputs, open: { ...OPEN_DEFAULT, ...(s.open || {}) }, pipes: { ...PIPE_DEFAULT, ...(s.pipes || {}), matBy: { ...((s.pipes || {}).matBy || {}) }, ps: { ...PIPE_DEFAULT.ps, ...((s.pipes || {}).ps || {}) }, len: { ...PIPE_DEFAULT.len, ...((s.pipes || {}).len || {}) }, cb: { ...CB_DEFAULT, ...((s.pipes || {}).cb || {}) } } }); } catch { /* storage is optional */ }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* ignore */ } };
+// compressor models loaded by the user from their own files: kept in this browser apart from the calculation state
+const CMP_KEY = 'co2tool.cmp.v1';
+let cmpStored: CmpSource[] = [];
+if (typeof document !== 'undefined') try { const l = JSON.parse(localStorage.getItem(CMP_KEY) || '[]'); if (Array.isArray(l)) { cmpStored = l; addSources(l); } } catch { /* storage is optional */ }
+/** stores the loaded models; false when the browser refuses (the data then stay until the page is reloaded) */
+const saveCmp = (): boolean => { try { if (cmpStored.length) localStorage.setItem(CMP_KEY, JSON.stringify(cmpStored)); else localStorage.removeItem(CMP_KEY); return true; } catch { return false; } };
 
 interface Field { k: keyof Inputs; label: string; min: number; max: number; step: number; unit: string; dec: number; when?: (i: Inputs) => boolean }
 interface Group { g: string; seg?: { key: string; opts: [string, string][]; when?: (i: Inputs) => boolean }; chk?: keyof Inputs; items: Field[]; readout?: string; when?: (i: Inputs) => boolean }
@@ -93,7 +99,7 @@ const GROUPS: Group[] = [
     when: k === 'dpic' ? isTwo : k === 'dpx2h' || k === 'dpx2c' ? hasIhx2 : undefined })), readout: 'dp' },
   { g: 'g.env', items: [{ k: 'T0', label: 'f.T0', min: -20, max: 45, step: 1, unit: '°C', dec: 0 }] },
 ];
-const TABS = ['scheme', 'ph', 'ts', 'ex', 'gc', 'pres', 'pipes', 'win', 'pts'];   // public edition: no compressor models, no 'cmp' / 'set' tabs
+const TABS = ['scheme', 'cmp', 'ph', 'ts', 'ex', 'gc', 'pres', 'pipes', 'win', 'pts', 'set'];
 const $ = (id: string) => document.getElementById(id)!;
 const unit = (u: string) => (u.startsWith('u.') ? t(u) : u);
 const segVal = (key: string): string => (key === 'pMode' ? st.pMode : String(st.inp[key as keyof Inputs]));
@@ -676,7 +682,7 @@ function update(heavy?: { opt: Opt; sweep: SweepRow[] | null; rec?: RecOpt; recR
   set('ro-ac', ok && r.ac.on ? `${t('r.tboil')} ${num(r.ac.Tout, 1)} °C · ${num(r.ac.mw * 3600, 0)} ${t('u.kgh')} · ${t('r.pinch')} ${num(r.ac.dT, 2)} K` : ok ? t('r.off') : '');
   // compressor models: the types of every suction line; the group title and the tab follow the source
   $('cmpbox').innerHTML = cmpBox(i, r);
-  { const sp = document.querySelector('#grp-comp > summary span'); if (sp) sp.textContent = man(i) ? t('g.comp') : `${t('g.compm')}: ${t('src.' + i.cmpSrc)}`; }
+  { const sp = document.querySelector('#grp-comp > summary span'); if (sp) sp.textContent = man(i) ? t('g.comp') : `${t('g.compm')}: ${srcName(i.cmpSrc)}`; }
   { const tb = document.getElementById('tab-cmp'); if (tb) tb.hidden = man(i); if (man(i) && st.tab === 'cmp') st.tab = 'scheme'; }
   set('ro-comp', (!man(i) ? '' : ok ? (r.two ? `${t('r.lpst')}: PR ${num(r.PR1, 2)}, ${num(r.W1 / 1e3, 2)} ${t('u.kW')} · ${t('r.hpst')}: PR ${num(r.PR2, 2)}, ${num(r.W2 / 1e3, 2)} ${t('u.kW')}` : `PR ${num(r.PR, 2)}, ${num(r.W1 / 1e3, 2)} ${t('u.kW')}`)
     + (r.par ? ` · ${t('r.par')}: PR ${num(r.PR3, 2)}, ${num(r.W3 / 1e3, 2)} ${t('u.kW')}` : '') : '')
@@ -828,6 +834,35 @@ function setSrc(src: CmpSrc): void {
   }
   update();
 }
+/** compressor models from the user's files: added (a source with the same id is replaced), kept in the browser and
+ *  passed to the worker; the first new source is chosen */
+async function loadCmpFiles(files: File[]): Promise<void> {
+  const msg: string[] = [], added: CmpSource[] = [];
+  let skipped = 0;
+  for (const f of files) {
+    try { const r = parseCmpFile(await f.text(), f.name); added.push(...r.sources); skipped += r.skipped; }
+    catch (e) { msg.push(t('set.err.' + ((e as Error).message === 'json' ? 'json' : (e as Error).message === 'empty' ? 'empty' : 'format')).replace('{f}', f.name)); }
+  }
+  if (added.length) {
+    addSources(added);
+    const ids = new Set(added.map(s => s.id));
+    cmpStored = [...cmpStored.filter(s => !ids.has(s.id)), ...added.filter(s => CMP_HAS[s.id])];
+    msg.unshift(t('set.ok').replace('{s}', added.filter(s => CMP_HAS[s.id]).map(s => srcName(s.id)).join(', ')));
+    if (skipped) msg.push(t('set.skip').replace('{n}', String(skipped)));
+    if (!saveCmp()) msg.push(t('set.nostore'));
+    worker?.postMessage({ kind: 'db', sources: cmpStored });
+  }
+  setLoadMsg(msg.join(' · '));
+  const first = added.find(s => CMP_HAS[s.id]);
+  if (first) setSrc(first.id); else update();
+}
+/** loaded compressor models taken away: one source or all of them */
+function dropCmp(id?: string): void {
+  for (const s of id ? [id] : CMP_SRC.filter(x => x !== 'eta')) removeSource(s);
+  cmpStored = id ? cmpStored.filter(s => s.id !== id) : [];
+  saveCmp(); worker?.postMessage({ kind: 'db', sources: cmpStored }); setLoadMsg('');
+  if (!CMP_HAS[st.inp.cmpSrc]) setSrc('eta'); else update();
+}
 /** light / dark colour scheme set by hand, or the system one */
 function applyTheme(): void {
   const v = st.theme ?? 'auto';
@@ -840,7 +875,7 @@ function init(): void {
   { const i = st.inp; if ((i.sys === 's1' || i.sys === 's1p') && !i.mainMT) {
     if (i.Te <= -20) { i.sys = i.sys === 's1p' ? 's2p' : 's2'; i.noMT = true; if (!(i.TeMT > i.Te + 2)) i.TeMT = DEFAULTS.TeMT; } else i.mainMT = true; } }
   if (!TABS.includes(st.tab)) st.tab = 'scheme';
-  st.inp.cmpSrc = 'eta';   // public edition: a saved calculation with manufacturer models opens with manual efficiencies
+  if (!CMP_HAS[st.inp.cmpSrc]) st.inp.cmpSrc = 'eta';   // its compressor models are not loaded (any more): manual efficiencies
   for (const f of FIELDS()) setVal(f, clamp(f, val(f)));
   shell(); update();
 }
@@ -868,7 +903,11 @@ function workerMain(): void {
     }
     if (Object.keys(latest).length && !queued) { queued = true; setTimeout(run, 0); }
   };
-  ctx.onmessage = e => { latest[e.data.kind] = e.data; if (!queued) { queued = true; setTimeout(run, 0); } };
+  ctx.onmessage = e => {
+    // the compressor models loaded in the page: taken at once, before the requests that follow
+    if (e.data.kind === 'db') { for (const s of CMP_SRC.filter(x => x !== 'eta')) removeSource(s); addSources(e.data.sources); return; }
+    latest[e.data.kind] = e.data; if (!queued) { queued = true; setTimeout(run, 0); }
+  };
 }
 function startWorker(): void {
   try {
@@ -882,6 +921,7 @@ function startWorker(): void {
     };
     w.onerror = () => { worker = null; update(); };
     worker = w;
+    if (cmpStored.length) w.postMessage({ kind: 'db', sources: cmpStored });
   } catch { worker = null; }
 }
 /** splash screen; it closes after a short pause or on a click */
@@ -915,6 +955,7 @@ function boot(): void {
   document.addEventListener('change', e => {
     const el = e.target as HTMLInputElement, k = el.dataset?.k;
     if (el.id === 'sel-lp') { st.inp.lpTo = el.value as Inputs['lpTo']; update(); return; }
+    if (el.id === 'file-cmp') { const fl = Array.from(el.files ?? []); el.value = ''; if (fl.length) void loadCmpFiles(fl); return; }
     // compressor models: source, converter frequency range, the types of a suction line
     if (el.dataset?.cmpsrc) { setSrc(el.dataset.cmpsrc as CmpSrc); return; }
     if (el.dataset?.cmpphys) { st.inp.cmpPhys = el.dataset.cmpphys === 'phys' ? 'phys' : 'poly'; update(); return; }
@@ -1064,11 +1105,14 @@ function boot(): void {
     const b = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
     if (!b || b.disabled) return;
     if (b.dataset.tab) { st.tab = b.dataset.tab; document.querySelectorAll('[data-tab]').forEach(x => x.setAttribute('aria-selected', String(x === b))); update(); b.scrollIntoView({ inline: 'nearest', block: 'nearest' }); }
+    else if (b.id === 'btn-cmpload') (document.getElementById('file-cmp') as HTMLInputElement | null)?.click();
+    else if (b.id === 'btn-cmpclear') dropCmp();
+    else if (b.dataset.cmpdel) dropCmp(b.dataset.cmpdel);
     else if (b.id === 'btn-rail') railOpen(true);
     else if (b.id === 'btn-notes') { st.notesHidden = !st.notesHidden; save(); update(); }
     else if (b.id === 'btn-rclose') railOpen(false);
     else if (b.id === 'btn-more') menuOpen(!document.getElementById('menu')?.classList.contains('open'));
-    else if (b.dataset.lang) { st.lang = b.dataset.lang as Lang; init(); }
+    else if (b.dataset.lang) { st.lang = b.dataset.lang as Lang; setLoadMsg(''); init(); }
     else if (b.dataset.themeSet) { st.theme = b.dataset.themeSet as Theme; applyTheme(); document.querySelectorAll('[data-theme-set]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); save(); }
     else if (b.dataset.seg) {
       if (b.dataset.seg === 'pMode') st.pMode = b.dataset.val as PMode;

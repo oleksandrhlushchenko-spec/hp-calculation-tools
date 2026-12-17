@@ -2,12 +2,19 @@
 // the compressor types of every suction line in the input rail, the "Compressors" tab (allocation of the flow,
 // efficiencies, application limits with the operating points).
 import { AUTO_DEFAULT, type AutoVar, type AutoSet } from '../core/autopick';
-import { CMP_SRC, CMP_HAS, MAX_TYPES, STAGES, models, model, evalStage, type CmpType, type StageKey, type StageRes, type CmpModel } from '../core/comp';
+import { CMP_SRC, CMP_HAS, CMP_SRC_TEXT, CMP_SRC_NOTE, MAX_TYPES, STAGES, models, model, evalStage, type CmpType, type StageKey, type StageRes, type CmpModel } from '../core/comp';
 import { hasMT2, type Inputs, type Result } from '../core/cycle';
-import { t, num } from './i18n';
+import { t, num, getLang } from './i18n';
 import { info, infoRow } from './info';
 import { esc } from './plot';
 
+/** name of a source of compressor data: manual efficiencies or a loaded file */
+export const srcName = (s: string) => { const x = CMP_SRC_TEXT[s]; return x ? x.name[getLang() === 'uk' ? 0 : 1] : t('src.' + s); };
+const srcDesc = (s: string) => {
+  const x = CMP_SRC_TEXT[s]; if (!x) return t('srcd.' + s);
+  const d = x.desc[getLang() === 'uk' ? 0 : 1];
+  return d || t('srcd.n').replace('{n}', String(x.n));
+};
 const isTwo = (i: Inputs) => i.sys === 's2' || i.sys === 's2p', isPar = (i: Inputs) => i.sys === 's1p' || i.sys === 's2p';
 /** the compressor stages of the chosen system */
 export function stagesOf(i: Inputs): StageKey[] {
@@ -136,7 +143,7 @@ function stageCard(i: Inputs, k: StageKey, e: StageRes | undefined): string {
 }
 export function cmpBox(i: Inputs, r: Result): string {
   if (i.cmpSrc === 'eta') return '';
-  let h = `<p class="ro">${t('cm.src')}: <b>${t('src.' + i.cmpSrc)}</b> · ${t('cm.vfd')} ${num(i.fMin, 0)}…${num(i.fMax, 0)} ${t('u.hz')}</p>`
+  let h = `<p class="ro">${t('cm.src')}: <b>${esc(srcName(i.cmpSrc))}</b> · ${t('cm.vfd')} ${num(i.fMin, 0)}…${num(i.fMax, 0)} ${t('u.hz')}</p>`
     + `<div class="apk-top"><label>${t('ap.minall')}<span class="apk-in"><input type="number" class="ni" min="5" max="100" step="1" value="${i.apMin ?? AUTO_DEFAULT.min}" data-apmin="1"><span class="un">%</span></span></label>`
     + `<button type="button" class="apkgo big" data-apkall="1">${t('ap.goall')}</button></div>`;
   for (const k of stagesOf(i)) h += stageCard(i, k, r.ok ? r.cmp.find(x => x.key === k) : undefined);
@@ -146,17 +153,26 @@ export function cmpBox(i: Inputs, r: Result): string {
 
 // ---------- settings tab
 export function tabSet(i: Inputs): string {
-  const opts = CMP_SRC.map(s => `<label class="srcopt${CMP_HAS[s] ? '' : ' off'}"><input type="radio" name="cmpsrc" data-cmpsrc="${s}"${i.cmpSrc === s ? ' checked' : ''}${CMP_HAS[s] ? '' : ' disabled'}>`
-    + `<span><b>${t('src.' + s)}</b><small>${t(CMP_HAS[s] ? 'srcd.' + s : 'srcd.none')}</small></span></label>`).join('');
-  const sp = i.cmpSrc === 'eta' ? '' : `<h3>${t('set.ser')}: ${t('src.' + i.cmpSrc)}${info(t('set.sern'))}</h3>`
+  const opts = CMP_SRC.map(s => `<div class="srcrow"><label class="srcopt${CMP_HAS[s] ? '' : ' off'}"><input type="radio" name="cmpsrc" data-cmpsrc="${esc(s)}"${i.cmpSrc === s ? ' checked' : ''}${CMP_HAS[s] ? '' : ' disabled'}>`
+    + `<span><b>${esc(srcName(s))}</b><small>${esc(srcDesc(s))}</small>${CMP_SRC_NOTE[s] ? `<small class="srcnote">${t('set.from')}: ${esc(CMP_SRC_NOTE[s]!)}</small>` : ''}</span></label>`
+    + (s === 'eta' ? '' : `<button type="button" class="lnk srcdel" data-cmpdel="${esc(s)}" title="${t('set.del')}" aria-label="${t('set.del')}: ${esc(srcName(s))}">×</button>`) + '</div>').join('');
+  // the compressor models are not part of this page: the user loads a file of them; it is kept in this browser only
+  const load = `<div class="srcload"><button type="button" class="apkgo" id="btn-cmpload">${t('set.load')}</button>`
+    + `<input type="file" id="file-cmp" accept=".json,application/json" multiple hidden>`
+    + (CMP_SRC.length > 1 ? ` <button type="button" class="lnk" id="btn-cmpclear">${t('set.clear')}</button>` : '')
+    + `${info(t('set.loadn'))}<span class="srcmsg" id="cmp-msg" role="status">${esc(loadMsg)}</span></div>`;
+  const sp = i.cmpSrc === 'eta' ? '' : `<h3>${t('set.ser')}: ${esc(srcName(i.cmpSrc))}${info(t('set.sern'))}</h3>`
     + (['S', 'T'] as const).map(kind => { const sers = seriesOf(i, kind); if (!sers.length) return ''; const pref = i.serPref?.[i.cmpSrc]?.[kind];
       return `<div class="serrow"><span>${t('set.ser' + kind)}</span><div class="chips">${sers.map(sr => `<label class="chip"><input type="checkbox" data-serpref="${kind}" value="${esc(sr)}"${!pref?.length || pref.includes(sr) ? ' checked' : ''}>${esc(sr)}</label>`).join('')}</div></div>`; }).join('');
-  return `<div class="setp"><h3>${t('set.cmp')}${info(t('set.cmpn'))}</h3><div class="srcs">${opts}</div>${sp}`
+  return `<div class="setp"><h3>${t('set.cmp')}${info(t('set.cmpn'))}</h3><div class="srcs">${opts}</div>${load}${sp}`
     + `<h3>${t('set.mod')}</h3><div class="srcs">${(['poly', 'phys'] as const).map(m => `<label class="srcopt"><input type="radio" name="cmpphys" data-cmpphys="${m}"${(i.cmpPhys ?? 'poly') === m ? ' checked' : ''}><span><b>${t('set.mod.' + m)}</b><small>${t('set.modd.' + m)}</small></span></label>`).join('')}</div>`
     + `<h3>${t('set.vfd')}</h3><div class="fld"><label for="set-fMin">${t('set.fmin')}</label><input type="number" id="set-fMin" data-fset="fMin" min="10" max="50" step="1" value="${i.fMin}"><span class="un">${t('u.hz')}</span></div>`
     + `<div class="fld"><label for="set-fMax">${t('set.fmax')}</label><input type="number" id="set-fMax" data-fset="fMax" min="50" max="90" step="1" value="${i.fMax}"><span class="un">${t('u.hz')}</span></div>`
-    + '</div>';
+    + infoRow(t('set.data')) + '</div>';
 }
+/** result of the last file load, shown under the button */
+let loadMsg = '';
+export const setLoadMsg = (m: string) => { loadMsg = m; };
 
 // ---------- compressors tab
 function envSvg(i: Inputs, k: StageKey, e: StageRes): { cap: string; ok: boolean; svg: string } | null {
@@ -190,7 +206,7 @@ function envChart(i: Inputs, k: StageKey, e: StageRes): string {
 /** compressors for the report: the table and the limits charts */
 export function cmpReport(i: Inputs, r: Result): { head: string[]; rows: (string | number)[][]; charts: { cap: string; ok: boolean; svg: string }[]; inputs: string[] } | null {
   if (i.cmpSrc === 'eta' || !r.cmp.length) return null;
-  const inputs = [`${t('set.cmp')}: ${t('src.' + i.cmpSrc)} · ${t('set.mod.' + (i.cmpPhys ?? 'poly'))} · ${t('cm.vfd')} ${num(i.fMin, 0)}…${num(i.fMax, 0)} ${t('u.hz')}`,
+  const inputs = [`${t('set.cmp')}: ${srcName(i.cmpSrc)} · ${t('set.mod.' + (i.cmpPhys ?? 'poly'))} · ${t('cm.vfd')} ${num(i.fMin, 0)}…${num(i.fMax, 0)} ${t('u.hz')}`,
     ...stagesOf(i).map(k => `${stageName(i, k)}: ` + ((i.cmp[k] ?? []).map(x => `${x.model} (${x.nf} + ${x.nv} ${t('cm.vfd')})`).join(', ') || '—'))];
   return { head: CMP_HEAD(), rows: cmpRows(i, r), charts: r.cmp.map(e => envSvg(i, e.key, e)).filter((x): x is { cap: string; ok: boolean; svg: string } => !!x), inputs };
 }

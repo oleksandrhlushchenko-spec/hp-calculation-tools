@@ -2,11 +2,14 @@
 // evaporating temperature and the discharge pressure / dew condensing temperature, at 10 K suction superheat, 50 Hz).
 // The isentropic efficiency of a model at its rating point carries over to the actual suction state; the mass flow
 // scales with the suction density; mass flow and power are proportional to the frequency of a frequency converter.
-// Public (MIT) edition: the manufacturers' compressor data are not distributed (no licence to redistribute them),
-// so the model list is empty and only the manual isentropic efficiency ('eta') is offered.
+// Public (MIT) edition: the manufacturers' compressor data are not distributed (no licence to redistribute them).
+// Users can load their own file of compressor models (parseCmpFile, format in docs/compressor-file.md); it stays in
+// their browser. Without one only the manual isentropic efficiency ('eta') is offered.
 import { CRIT, satP, hpT, hps, sph, vph, Tph } from './props';
 
-export type CmpSrc = 'eta';   // public edition: manual efficiencies only
+/** 'eta' - manual efficiencies; any other value - the id of a loaded source of compressor models */
+export type CmpSrc = string;
+/** sources: 'eta' and the loaded ones, in the order they were loaded */
 export const CMP_SRC: CmpSrc[] = ['eta'];
 /** sources that have data */
 export const CMP_HAS: Record<CmpSrc, boolean> = { eta: true };
@@ -18,7 +21,7 @@ export interface CmpType { model: string; nf: number; nv: number }
 export type CmpSel = Record<StageKey, CmpType[]>;
 export const MAX_TYPES = 3;
 
-interface Poly { to: [number, number]; x: [number, number]; P: number[]; m: number[]; I: number[] }
+interface Poly { to: [number, number]; x: [number, number]; P: number[]; m: number[]; I?: number[] }
 export interface CmpModel {
   m: string; k: 'T' | 'S'; ser: string;            // model, transcritical / subcritical, series
   t?: Poly; S?: Poly; U?: Poly;                     // polynomials: t - transcritical (x = p, bar a), S - subcritical (x = tc, C),
@@ -30,7 +33,74 @@ export interface CmpModel {
   mk: CmpSrc;
 }
 const DB: CmpModel[] = [];
+/** where the data of every source come from (the 'src' line of the file) */
 export const CMP_SRC_NOTE: Partial<Record<CmpSrc, string>> = {};
+/** name and description of every loaded source, [Ukrainian, English] */
+export const CMP_SRC_TEXT: Record<CmpSrc, { name: [string, string]; desc: [string, string]; n: number }> = {};
+
+/** one source of compressor models as it is kept and loaded */
+export interface CmpSource { id: string; name: string | [string, string]; desc?: string | [string, string]; src?: string; list: Omit<CmpModel, 'mk'>[] }
+export const CMP_FILE_FORMAT = 'co2-tool-compressors';
+const pair = (v: unknown, def: string): [string, string] => Array.isArray(v) && typeof v[0] === 'string' ? [v[0], typeof v[1] === 'string' ? v[1] : v[0]] : typeof v === 'string' ? [v, v] : [def, def];
+const nums = (v: unknown, n?: number) => Array.isArray(v) && (n === undefined || v.length === n) && v.every(x => typeof x === 'number' && isFinite(x));
+const okPoly = (p: unknown) => { const q = p as Poly | undefined; return !!q && nums(q.P, 10) && nums(q.m, 10) && nums(q.to, 2) && nums(q.x, 2); };
+/** a model of the file is taken when it has a name, its kind, a polynomial for its mode and its application limits */
+function okModel(c: unknown): c is Omit<CmpModel, 'mk'> {
+  const m = c as CmpModel;
+  if (!m || typeof m.m !== 'string' || !m.m || (m.k !== 'T' && m.k !== 'S')) return false;
+  if (typeof m.ser !== 'string') m.ser = '';
+  if (!(m.U ? okPoly(m.U) : m.k === 'T' ? okPoly(m.t) || okPoly(m.S) : okPoly(m.S))) return false;
+  if (!m.env || !['p', 't', 'tp'].includes(m.env.ax) || !Array.isArray(m.env.poly) || m.env.poly.length < 3 || !m.env.poly.every(q => nums(q, 2))) return false;
+  if (m.ph && !(nums(m.ph.a, 5) && nums(m.ph.b, 7) && nums(m.ph.L, 2) && nums(m.ph.to, 2))) delete m.ph;
+  if (m.cn && !(Array.isArray(m.cn) && m.cn.length === 4 && typeof m.cn[0] === 'string' && typeof m.cn[1] === 'number' && typeof m.cn[2] === 'string' && typeof m.cn[3] === 'number')) delete m.cn;
+  if (m.vol !== undefined && !(typeof m.vol === 'number' && m.vol > 0)) delete m.vol;
+  return true;
+}
+/** the sources in a compressor file: { format, version, sources: [{ id, name, desc, src, list }] }, or one source
+ *  { id?, name?, src, list } (its id from the file name); models without the needed data are skipped */
+export function parseCmpFile(text: string, fileName = ''): { sources: CmpSource[]; skipped: number } {
+  let d: unknown;
+  try { d = JSON.parse(text); } catch { throw new Error('json'); }
+  const o = d as { format?: string; sources?: unknown; list?: unknown };
+  const raw: Record<string, unknown>[] = Array.isArray(o?.sources) ? o.sources as Record<string, unknown>[] : Array.isArray(o?.list) ? [o as Record<string, unknown>] : [];
+  if (!raw.length) throw new Error('format');
+  const base = fileName.replace(/^.*[\\/]/, '').replace(/\.[^.]*$/, '');
+  let skipped = 0;
+  const out: CmpSource[] = [];
+  raw.forEach((r, n) => {
+    if (!r || !Array.isArray(r.list)) return;
+    let id = String(r.id ?? (raw.length === 1 ? base : '')).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    if (!id || id === 'eta') id = `src${n + 1}`;
+    const list = (r.list as unknown[]).filter(okModel);
+    skipped += (r.list as unknown[]).length - list.length;
+    if (!list.length) return;
+    const nm = pair(r.name, id);
+    out.push({ id, name: nm, desc: r.desc !== undefined ? pair(r.desc, '') : undefined, src: typeof r.src === 'string' ? r.src : undefined, list });
+  });
+  if (!out.length) throw new Error('empty');
+  return { sources: out, skipped };
+}
+/** puts the sources into the model list: a source with the same id is replaced; a model name already taken by
+ *  another source is skipped (models are found by their name) */
+export function addSources(list: CmpSource[]): void {
+  for (const s of list) {
+    removeSource(s.id);
+    const taken = new Set(DB.map(c => c.m));
+    const mods = s.list.filter(c => !taken.has(c.m)).map(c => ({ ...c, mk: s.id }) as CmpModel);
+    if (!mods.length) continue;
+    DB.push(...mods);
+    CMP_SRC.push(s.id); CMP_HAS[s.id] = true;
+    if (s.src) CMP_SRC_NOTE[s.id] = s.src;
+    const name = pair(s.name, s.id);
+    CMP_SRC_TEXT[s.id] = { name, desc: s.desc !== undefined ? pair(s.desc, '') : ['', ''], n: mods.length };
+  }
+}
+export function removeSource(id: string): void {
+  if (id === 'eta') return;
+  for (let j = DB.length - 1; j >= 0; j--) if (DB[j].mk === id) DB.splice(j, 1);
+  const k = CMP_SRC.indexOf(id); if (k >= 0) CMP_SRC.splice(k, 1);
+  delete CMP_HAS[id]; delete CMP_SRC_NOTE[id]; delete CMP_SRC_TEXT[id];
+}
 export const models = (src: CmpSrc) => DB.filter(c => c.mk === src);
 export const model = (name: string) => DB.find(c => c.m === name);
 

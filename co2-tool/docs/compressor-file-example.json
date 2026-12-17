@@ -1,0 +1,28 @@
+{
+  "format": "co2-tool-compressors",
+  "version": 1,
+  "sources": [
+    {
+      "id": "demo",
+      "name": ["Демо (вигадані дані)", "Demo (made-up data)"],
+      "desc": ["Одна вигадана транскритична модель для перевірки формату", "One made-up transcritical model to check the format"],
+      "src": "Made-up numbers, not a real compressor",
+      "list": [
+        {
+          "m": "DEMO-T1",
+          "k": "T",
+          "ser": "DEMO",
+          "U": {
+            "to": [-20, 5],
+            "x": [35, 120],
+            "m": [400, 12, -0.6, 0.1, 0, 0, 0, 0, 0, 0],
+            "P": [1500, -20, 75, 0, 0, 0, 0, 0, 0, 0]
+          },
+          "env": { "ax": "p", "poly": [[19.7, 35], [39.7, 60], [39.7, 120], [19.7, 120]] },
+          "vol": 10,
+          "cn": ["16 mm", 16, "12 mm", 12]
+        }
+      ]
+    }
+  ]
+}

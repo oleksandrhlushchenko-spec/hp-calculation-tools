@@ -4,7 +4,9 @@
 
 > **EN.** Steady-state calculation of transcritical CO₂ (R744) refrigeration plants: single-stage and booster systems, parallel compressor, second LT/MT lines, gas coolers, IHX, subcooler, AC heat exchanger; scheme with state points, p-h and T-s diagrams, gas-cooler profiles, exergy losses, EER vs gas-cooler pressure, piping, winter mode, vector PDF and Excel export. Interface in Ukrainian and English. Properties: tables computed with [CoolProp](https://coolprop.org).
 
-> **Публічна версія (MIT).** Компресори задаються ізоентропним ККД вручну; моделі компресорів виробників не входять (їхні дані не можна поширювати).
+> **Публічна версія (MIT).** Моделі компресорів виробників не входять (їхні дані не можна поширювати): компресори задаються ізоентропним ККД вручну або за моделями з власного файлу, завантаженого на вкладці «Налаштування» (формат — [docs/compressor-file.md](docs/compressor-file.md)). Файл не надсилається нікуди й зберігається лише в браузері.
+>
+> **Public edition (MIT).** Manufacturers' compressor models are not included (their data may not be redistributed): compressors are given by a manual isentropic efficiency or by models from your own file loaded on the Settings tab (format: [docs/compressor-file.md](docs/compressor-file.md)). The file is not sent anywhere and stays in the browser.
 
 
 ## Типи систем
