@@ -2,8 +2,8 @@
 import type { Result, PtId } from '../core/cycle';
 import { satP, CRIT } from '../core/props';
 
-const ORDER: PtId[] = ['1', 'i1', 'ix', 'i2', 'pm', 'ms', 'i3a', 'j', 'i3', 'c2', 'p2', '2', '2x', 'a', 'b', 'c', '3', '3s', '3x', 'r0', 'r', 'L', 'V', 'F', 'Fx',
-  'Lx', 'Ly', '5', 'u1', 'u2', 'u3', '6', '7', '1x', 'b5', 'v1', 'v2', 'v3', 'b6', 'b1x', 'b1', 'b2', 'm5', 'y1', 'y2', 'y3', 'm6', 'n5', 'z1', 'z2', 'z3', 'n6', 'n1', 'n2', 'i1s', '2s', 'p2s'];
+const ORDER: PtId[] = ['1', 'i1', 'ix', 'i2', 'pm', 'ms', 'i3a', 'j', 'i3', 'c2', 'p2', '2', '2x', 'a', 'b', 'c', '3', '3s', '3x', 'r0', 'r', 'L', 'k1', 'k2', 'k3', 'V', 'F', 'Fx',
+  'Lx', 'Ly', '5', 'u1', 'u2', 'u3', '6', '7', '1x', 'ss', 'b5', 'v1', 'v2', 'v3', 'b6', 'b1x', 'b1', 'b2', 'm5', 'y1', 'y2', 'y3', 'm6', 'n5', 'z1', 'z2', 'z3', 'n6', 'n1', 'n2', 'i1s', '2s', 'p2s'];
 
 /** label key of a point: the inlet and the outlet of a pumped line are its circulation receiver's feed and gas */
 const PUMPED: Record<string, number> = { '5': 0, '6': 0, b5: 1, b6: 1, m5: 2, m6: 2, n5: 3, n6: 3 };

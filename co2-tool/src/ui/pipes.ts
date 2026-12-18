@@ -59,7 +59,7 @@ type Kind = 'gas' | 'dense' | 'liq' | 'wet';
 export type Sec = 'dis' | 'rec' | 'liq' | 'pump' | 'smt' | 'slt' | 'dlt';
 export const SEC_ORDER: Sec[] = ['dis', 'rec', 'liq', 'pump', 'smt', 'slt', 'dlt'];
 const LINE_SEC: Record<string, Sec> = { suc: 'slt', evo: 'slt', evo2: 'slt', suc2: 'slt', lpd: 'dlt', hps: 'smt', mts: 'smt', mts2: 'smt', dis3: 'dis', cdis: 'dis', pdis: 'dis', dis: 'dis', gco: 'dis',
-  flash: 'rec', pss: 'rec', liq: 'liq', lliq: 'liq', mtl: 'liq', mtl2: 'liq', lliq2: 'liq' };
+  flash: 'rec', pss: 'rec', liq: 'liq', lliq: 'liq', mtl: 'liq', mtl2: 'liq', lliq2: 'liq', msl: 'liq', msv: 'smt' };
 function lineSec(r: Result, key: string): Sec {
   if (key === 'dis2') return r.two ? 'dlt' : 'dis';
   if (key.startsWith('pmp') || key.startsWith('wet')) return 'pump';
@@ -75,7 +75,7 @@ interface Line { key: string; pt: PtId; m: number; kind: Kind; sat: boolean; grp
 /** the lines of the chosen system with their state point and mass flow */
 function lines(r: Result): Line[] {
   const Lin: PtId = r.x > 0 ? 'L' : 'r', L: Line[] = [
-    { key: 'suc', pt: '1', m: r.mLP, kind: 'gas', sat: true, grp: r.mainMT ? 'mt' : 'lt' },
+    { key: 'suc', pt: !r.two && r.msc.act ? 'ss' : '1', m: r.mLP, kind: 'gas', sat: true, grp: r.mainMT ? 'mt' : 'lt' },
     { key: 'evo', pt: '6', m: r.me, kind: 'gas', sat: true, grp: r.mainMT ? 'mt' : 'lt' },
   ];
   if (r.two) L.push({ key: 'lpd', pt: 'i1', m: r.me, kind: 'gas', sat: false, grp: r.lpp ? 'rec' : 'mt' });
@@ -91,8 +91,10 @@ function lines(r: Result): Line[] {
   L.push({ key: 'dis', pt: '2', m: r.m, kind: 'gas', sat: false, grp: 'hp' }, { key: 'gco', pt: r.ihx2 ? '3x' : '3', m: r.m, kind: 'dense', sat: false, grp: 'hp' });
   if (r.mf > 0) L.push({ key: 'flash', pt: 'V', m: r.mf, kind: 'gas', sat: false, grp: 'rec' });
   if (r.par) L.push({ key: 'pss', pt: r.lpp ? 'pm' : 'Fx', m: r.mP, kind: 'gas', sat: true, grp: 'rec' });
-  L.push({ key: 'liq', pt: Lin, m: r.me + r.me2 + r.mMT1 + r.mMT2 + (r.inj?.m ?? 0), kind: 'liq', sat: false, grp: 'rec' }, { key: 'lliq', pt: r.lt2 ? 'Ly' : 'Lx', m: r.me, kind: 'liq', sat: false, grp: 'rec' });
+  L.push({ key: 'liq', pt: Lin, m: r.me + r.me2 + r.mMT1 + r.mMT2 + (r.inj?.m ?? 0) + r.msc.m, kind: 'liq', sat: false, grp: 'rec' }, { key: 'lliq', pt: r.lt2 ? 'Ly' : 'Lx', m: r.me, kind: 'liq', sat: false, grp: 'rec' });
   const Lq: PtId = r.lt2 ? 'Ly' : 'Lx';                     // liquid after the last IHX
+  // MT-suction subcooler: liquid taken after it to its expansion valve, its gas to the MT (main) suction
+  if (r.msc.act) L.push({ key: 'msl', pt: 'k1', m: r.msc.m, kind: 'liq', sat: false, grp: 'rec' }, { key: 'msv', pt: 'k3', m: r.msc.m, kind: 'gas', sat: true, grp: 'mt' });
   if (r.two && r.mMT1 > 0) L.push({ key: 'mtl', pt: Lq, m: r.mMT1, kind: 'liq', sat: false, grp: 'rec' });
   if (r.mt2 && r.mMT2 > 0) L.push({ key: 'mtl2', pt: Lq, m: r.mMT2, kind: 'liq', sat: false, grp: 'rec' });
   if (r.lt2 && r.me2 > 0) L.push({ key: 'lliq2', pt: Lq, m: r.me2, kind: 'liq', sat: false, grp: 'rec' });

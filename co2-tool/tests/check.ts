@@ -15,10 +15,12 @@ const conv = (c: any): Inputs => ({ ...DEFAULTS, sys: c.sys ?? 's1', Te: c.Te, S
   acMode: c.acOn ? 'on' : 'off', Qac: c.Qac ?? 0, aci: c.aci ?? 12, aco: c.aco ?? 7, dac: 3, dpac: c.dpac ?? 0,
   feed: c.feed ?? 'dx', feed2: c.feed2 ?? 'dx', feedMT: c.feedMT ?? 'dx', feedMT2: c.feedMT2 ?? 'dx', pn: c.pn ?? 2, pH: c.pH ?? 15, pEta: c.pEta ?? 0.5, pn2: c.pn2 ?? 2, pH2: c.pH2 ?? 15, pEta2: c.pEta2 ?? 0.5,
   pnMT: c.pnMT ?? 2, pHMT: c.pHMT ?? 15, pEtaMT: c.pEtaMT ?? 0.5, pnMT2: c.pnMT2 ?? 2, pHMT2: c.pHMT2 ?? 15, pEtaMT2: c.pEtaMT2 ?? 0.5,
+  mscMode: c.mscOn ? 'on' : 'off', mscDT: c.mscDT ?? 5, mscSH: c.mscSH ?? 5, dpmh: c.dpmh ?? 0, dpmc: c.dpmc ?? 0, mainMT: !!c.mainMT,
   scMin: 0, cLoss: 0, w1i: c.w1[0], w1o: c.w1[1], d1: c.w1[2], w2i: c.w2[0], w2o: c.w2[1], d2: c.w2[2], w3i: c.w3[0], w3o: c.w3[1], d3: c.w3[2] });
 const by: Record<string, number> = {}, cover: Record<string, number> = {}, rejBy: Record<string, number> = {};
 const seen = (k: string) => { cover[k] = (cover[k] ?? 0) + 1; };
 let npump = 0, wpump = 0, nnr = 0;
+let nmsc = 0, nmscCut = 0; const wmsc = { m: 0, Q: 0, T: 0, SH: 0 };
 let rej = 0, n = 0, fail = 0, nsh = 0, nlpp = 0, nair = 0, nac = 0, nlt2 = 0, nmt2 = 0, nsc = 0, nlast = 0, shMin = Infinity;
 const worst = { EER: 0, Q0: 0, Qgc: 0, T2: 0, x: 0, Ta: 0, W: 0, Tx: 0, Qx: 0, ic: 0, Ti: 0, ex: 0, en: 0, Qair: 0, ac: 0, l2: 0, d3: 0 };
 for (const { inp, res } of ref) {
@@ -58,6 +60,15 @@ for (const { inp, res } of ref) {
   if (r.nr) nnr++;
   if (r.Wp > 0) { npump++; wpump = Math.max(wpump, Math.abs(r.Wp - res.Wp) / res.W * 100); }
   if (r.Qsc > 1) { nsc++; worst.l2 = Math.max(worst.l2, relQ(r.Qsc, res.Qsc)); }
+  // MT-suction subcooler: cold-side flow, duty, liquid and gas temperatures, the superheat reached
+  if (inp.mscOn) {
+    if (r.msc.act !== res.msc_act) { console.log('subcooler working / idle differs', r.msc.act, res.msc_act); fail++; }
+    else if (r.msc.act) {
+      nmsc++; if (res.msc_SH < inp.mscSH - 0.05) nmscCut++;
+      wmsc.m = Math.max(wmsc.m, Math.abs(r.msc.m - res.msc_m) / Math.max(1e-9, r.m) * 100); wmsc.Q = Math.max(wmsc.Q, relQ(r.msc.Q, res.msc_Q));
+      wmsc.T = Math.max(wmsc.T, Math.abs(r.pt.k1.T - res.Tk1), Math.abs(r.pt.k3.T - res.Tk3)); wmsc.SH = Math.max(wmsc.SH, Math.abs(r.msc.SH - res.msc_SH));
+    }
+  }
   if (r.ac.on) { nac++; worst.ac = Math.max(worst.ac, Math.abs(r.pt.r.T - res.Tr), Math.abs(r.ac.dT - res.dac)); }
   worst.ex = Math.max(worst.ex, Math.abs((r.EDtot + r.Ecold + r.Ewat) / r.W - 1) * 100);
   worst.en = Math.max(worst.en, Math.abs((r.Q0tot + r.W - r.Qgc - r.Qair - r.Qic - r.Qsc) / (r.Qgc + r.Qair + r.Qic + r.Qsc)) * 100);
@@ -70,9 +81,11 @@ console.log(`without GC-4: ${nlast} points, approach of the last water GC ${wors
 console.log(`two-stage: ${nsh} points (LP -> parallel ${nlpp}), desuperheater heat ${worst.ic.toFixed(3)} % of Q0, interstage T ${worst.Ti.toFixed(3)} K, HP suction superheat margin ${shMin.toFixed(2)} K (negative only with the warning)`);
 console.log(`AC exchanger: ${nac} points, receiver inlet T and water-CO2 approach ${worst.ac.toFixed(3)} K`);
 console.log(`second lines: LT-2 ${nlt2} points, MT-2 ${nmt2} points, subcooler ${nsc} points, worst ${worst.l2.toFixed(3)} (% of Q0 / % of N / K)`);
+console.log(`MT-suction subcooler: ${nmsc} points working (superheat cut in ${nmscCut}): cold flow ${wmsc.m.toFixed(3)} % of the GC flow, duty ${wmsc.Q.toFixed(3)} % of Q0, liquid / gas T ${wmsc.T.toFixed(3)} K, superheat ${wmsc.SH.toFixed(3)} K`);
 console.log(`pumped lines: ${npump} points (no receiver ${nnr}), pump power ${wpump.toFixed(4)} % of N`);
 console.log(`energy balance ${worst.en.toExponential(1)} %, exergy balance ${worst.ex.toExponential(1)} %`);
 for (const k of ['gc1 off', 'gc2 off', 'gc3 off', 'gc4 off', 'ihx1 off', 'ihx2 off', 'ihx3 off']) if (!cover[k]) { console.log('not covered:', k); fail++; }
 if (!nlast || rej < 5) { console.log('the reference lacks cases without GC-4 or infeasible cases'); fail++; }
+if (nmsc < 20 || !nmscCut) { console.log('the reference lacks working subcoolers or cut superheats'); fail++; }
 if (!npump || !nnr) { console.log('the reference lacks pumped lines or systems without a receiver'); fail++; }
-if (fail || wpump > 0.3 || worst.EER > 0.3 || worst.Q0 > 0.3 || worst.T2 > 0.3 || worst.d3 > 0.3 || worst.ex > 0.01 || worst.en > 1e-6) process.exit(1);
+if (fail || wpump > 0.3 || worst.EER > 0.3 || worst.Q0 > 0.3 || worst.T2 > 0.3 || worst.d3 > 0.3 || wmsc.m > 0.3 || wmsc.Q > 0.3 || wmsc.T > 0.05 || wmsc.SH > 0.05 || worst.ex > 0.01 || worst.en > 1e-6) process.exit(1);

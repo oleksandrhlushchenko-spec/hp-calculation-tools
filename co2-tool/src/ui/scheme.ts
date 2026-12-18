@@ -56,6 +56,12 @@ const XMR = 595;                                               // MT liquid rise
 const YMT1 = 225;                                              // MT-1 evaporator (MT-2 one is level with its compressor)
 const XE2 = 925, YE = 690;                                     // LT-2 evaporator column; LT evaporators centre line
 
+/** subcooler points: liquid after it, its cold inlet and outlet, the evaporator gas before the mixing (single stage) */
+function mscPts(r: Result, at: (x: number, y: number, id: string, px: number, py: number) => string, yS: number): string {
+  return at(MSH, 410, 'k1', MSH - 24, 410) + at(MSC, 392, 'k2', MSC - 22, 400) + at(MSC, 300, 'k3', MSC + 22, 300) + (r.two ? '' : at(330, yS, 'ss', 345, yS - 16));
+}
+/** tube sizes of the subcooler lines */
+const mscPipeAt = (r: Result): Record<string, [number, number]> => (r.msc?.on ? { msl: [MSC + 25, 440], msv: [450, MSV] } : {});
 /** where the tube size of every pipe line is written on the scheme (pipework tab) */
 function pipeAt(r: Result): Record<string, [number, number]> {
   const s1 = r.sys === 's1';
@@ -64,17 +70,46 @@ function pipeAt(r: Result): Record<string, [number, number]> {
     cdis: [HX + 40, r.two ? YHP - 36 : YL1 - 36], pdis: [HX + 40, YPK - 36], dis: [170, 90], gco: [XHP, 140],
     flash: s1 ? [1052, 470] : [600, YB], pss: [245, 182], liq: [XL, 438], lliq: [XL + 40, YT], mtl: [XMR, 470], mtl2: [XMR, 290],
     suc2: [420, YL2], evo2: [1036, 620], lliq2: [860, YT], dis2: r.two ? [90, 480] : [HX + 40, YL2 - 36],
+    ...mscPipeAt(r),
   };
 }
 
 /** pipes: tube size of every line (pipework tab); the point numbers are left out then */
 /** liquid injection: from the liquid column under the receiver (before IHX-1) along y = 424 (gap at the MT riser),
  *  injection valve, up into the MT suction line just before the HP suction node */
-function injLine(r: Result, yHP: number, X = 280, Y = 424, yv = 340, yJ = yHP): string {
+function injLine(r: Result, yHP: number, X = 280, Y = 424, yv = 340, yJ = yHP, x0 = XL): string {
   if (!(r.two && r.inj?.on && r.inj.m > 0)) return '';
-  return line('l-mp', `M${XL} ${Y}H${XMR + 6}M${XMR - 6} ${Y}H${X}V${yv + 13}`) + line('l-mt', `M${X} ${yv - 13}V${yJ}`)
-    + dot(XL, Y) + dot(X, yJ) + arrow(480, Y, 'l', 'a-mp') + arrow(X, yv - 44, 'u', 'a-mt')
+  return line('l-mp', `M${x0} ${Y}H${XMR + 6}M${XMR - 6} ${Y}H${X}V${yv + 13}`) + line('l-mt', `M${X} ${yv - 13}V${yJ}`)
+    + dot(x0, Y) + dot(X, yJ) + arrow(480, Y, 'l', 'a-mp') + arrow(X, yv - 44, 'u', 'a-mt')
     + vvalve(X, yv) + `<text class="eql" x="${X + 16}" y="${yv + 4}">${t('s.inj')}</text>`;
+}
+/** MT-suction subcooler (ПО-СТ) left of the receiver: the receiver liquid enters at its right (y MSL), leaves at its
+ *  bottom (x MSH) down to the liquid line y MSY2 running right to the liquid column; its expansion valve (x MSC) takes
+ *  liquid from that line to the left, the cold side goes up through it and along y MSV to the MT suction corner at x 300, then to
+ *  the suction it feeds: up to the HP suction (two-stage; on to the desuperheater outlet in an LT booster) or down to
+ *  the main suction (single-stage MT plant). Gaps where it crosses the MT riser and the MT-2 line. */
+const MSX = 660, MSY = 362, MSL = 378, MSH = 690, MSC = 640, MSY2 = 424, MSV = 280;
+function mscLines(r: Result, yS: number, riser: boolean, yGap: number[]): string {
+  if (!r.msc?.on) return '';
+  const c = r.two ? 'mt' : 'lp';
+  let v = `M300 ${MSV}`;
+  for (const g of yGap.filter(g => (g - MSV) * (g - yS) < 0).sort((a, b) => (yS > MSV ? a - b : b - a))) v += `V${g + (yS > MSV ? -6 : 6)}M300 ${g + (yS > MSV ? 6 : -6)}`;
+  v += `V${yS}` + (r.two && r.noMT ? `H${XD}` : '');
+  let o = mscHot(r);
+  if (r.msc.act) o += line('l-' + c, `M${MSC} 394V${MSY + HH / 2}M${MSC} ${MSY - HH / 2}V${MSV}H${riser ? `${XMR + 6}M${XMR - 6} ${MSV}H` : ''}300` + v.slice(`M300 ${MSV}`.length))
+    + arrow(MSC, 312, 'u', 'a-' + c) + arrow(450, MSV, 'l', 'a-' + c) + (r.two && r.noMT ? '' : dot(300, yS));
+  return o;
+}
+/** hot side of the subcooler and its expansion valve take-off */
+function mscHot(r: Result): string {
+  let o = line('l-mp', `M720 ${MSL}H${MSX + HW / 2}M${MSH} ${MSY + HH / 2}V${MSY2}H${XL}`) + arrow(740, MSY2, 'r', 'a-mp');
+  if (r.msc.act) o += line('l-mp', `M${MSH} ${MSY2}H${MSC}V420`) + dot(MSH, MSY2);
+  return o;
+}
+function mscEquip(inp: Inputs, r: Result, hx: (cx: number, cy: number, lines: [string, string][], off?: boolean) => string): string {
+  if (!r.msc?.on) return '';
+  return hx(MSX, MSY, [['eqt', t('s.msc')], ['eqv', r.msc.act ? kW(r.msc.Q) : t('r.off')], ['eql', `ΔT ${num(inp.mscDT, 1)} K`]], !r.msc.act)
+    + (r.msc.act ? vvalve(MSC, 407) : '');
 }
 export function scheme(inp: Inputs, r: Result, pipes?: Record<string, string>): string {
   if (r.pu?.some(q => q)) return schemeTall(inp, r, pipes);   // pumped lines: the tall layout
@@ -135,7 +170,8 @@ export function scheme(inp: Inputs, r: Result, pipes?: Record<string, string>): 
   }
 
   // ---- LT circuit: liquid down through IHX-1 and IHX-3 to the distribution point
-  s += line('l-mp', `M${XL} 406V${YT + 9}`) + arrow(XL, 440, 'd', 'a-mp') + dot(XL, YT);
+  s += line('l-mp', `M${XL} ${r.msc?.on ? MSY2 : 406}V${YT + 9}`) + arrow(XL, 440, 'd', 'a-mp') + dot(XL, YT);
+  s += mscLines(r, two ? YHP : YL1, (two && !r.noMT) || mt2, mt2 ? [YM2] : []);
   // LT-1: EEV - evaporator - IHX-1 cold side - suction to the LT-1 (main) compressor
   const E1 = XL - EW / 2;                                          // LT-1 evaporator left edge
   s += line('l-lp', `M${XL} 655V${YE - EH / 2}M${E1} ${YE}H656V536H730V525M730 467V${YL1}H${CXc + RC}`)
@@ -178,6 +214,7 @@ export function scheme(inp: Inputs, r: Result, pipes?: Record<string, string>): 
   s += box(720, 350, 260, 56, [['eqt', t('s.rec')], ['eql', `${num(r.pt.r.p / 1e5, 1)} ${t('u.bar')} · x ${num(r.x, 3)}`]], 24);
   if (s1) s += valve(1010, 380) + `<text class="eql" x="1010" y="404" text-anchor="middle">${t('s.fgv')}</text>`;
   else if (!par) s += vvalve(XFL, 304) + `<text class="eql" x="${XFL - 16}" y="308" text-anchor="end">${t('s.fgv')}</text>`;
+  s += mscEquip(inp, r, hx);
   // LT circuit
   s += hx(750, 496, [['eqt', t('s.ihx')], ['eqv', r.ihx1 ? kW(r.Qx) : t('r.off')], ['eql', r.ihx1 ? `ε ${num(inp.eps, 2)}` : '']], !r.ihx1);
   if (lt2) s += hx(750, YL2, [['eqt', t('s.ihx3')], ['eqv', r.Qx3 > 1 ? kW(r.Qx3) : t('r.off')], ['eql', inp.ihx3Mode === 'off' ? '' : `ε ${num(inp.eps3, 2)}`]], inp.ihx3Mode === 'off');
@@ -202,7 +239,7 @@ export function scheme(inp: Inputs, r: Result, pipes?: Record<string, string>): 
   else s += comp(CXc, YL1, RC, r.mainMT && mt2 ? t('s.hp') : t('s.cm'));   // single-stage MT plant with MT-2: its main compressor is MT-1
   if (mt2) s += comp(CXc, YM2, RC, t('s.cm5'));
   if (lt2) s += comp(CXc, YL2, RC, t('s.cm4'));
-  s += injLine(r, YHP);
+  s += injLine(r, YHP, 280, 424, 340, YHP, r.msc?.on ? (r.msc.act ? MSC : MSH) : XL);
 
   // ---- pipework tab: tube sizes on the lines instead of the point numbers
   if (pipes) {
@@ -247,7 +284,7 @@ export function scheme(inp: Inputs, r: Result, pipes?: Record<string, string>): 
   s += at(sc ? 770 : XHP - 40, 90, '3', sc ? 770 : XHP - 40, 110);
   if (sc) s += at(905, 90, '3s', 905, 110);
   s += at(XHP, 233, '3x', XHP + 26, 231) + at(XHP, 270, 'r0', XHP + 26, 270) + at(XHP, 350, 'r', XHP + 44, 356);
-  s += at(XL, 414, 'L', XL + 22, 418) + at(XL, 532, 'Lx', XL + 42, 532) + at(XL, 658, '5', XL + 26, 650) + at(E1, YE, '6', 676, YE - 16);
+  s += (r.msc?.on ? at(720, MSL, 'L', 742, 338) + mscPts(r, at, two ? YHP : YL1) : at(XL, 414, 'L', XL + 22, 418)) + at(XL, 532, 'Lx', XL + 42, 532) + at(XL, 658, '5', XL + 26, 650) + at(E1, YE, '6', 676, YE - 16);
   s += at(656, YE, '7', 636, YE + 18) + at(730, YL1, '1x', 744, 446);
   if (s1) s += at(980, 380, 'V', 980, 418) + at(1052, 402, 'F', 1034, 418);
   else s += at(XFL, 350, 'V', XFL - 22, 336) + at(XFL, 276, 'F', XFL - 22, 272) + at(XFL, 164, 'Fx', XFL + 22, 160);

@@ -1,7 +1,8 @@
 // Steady state of the transcritical CO2 refrigeration unit with energy and exergy balances, for four system types:
 // single stage, single stage + parallel compressor, two-stage (booster) with MT evaporators, two-stage + parallel.
 // Gas coolers GC-1..3 (each with its own water circuit) -> [IHX-2 hot side] -> high-pressure valve (HPV) -> receiver.
-// Receiver liquid -> IHX-1 hot side -> expansion valve -> LT evaporator -> IHX-1 cold side -> LP / main compressor.
+// Receiver liquid -> [MT-suction subcooler hot side] -> IHX-1 hot side -> expansion valve -> LT evaporator -> IHX-1 cold
+// side -> LP / main compressor.
 // Flash gas: bypass valve to the LP suction (single stage) or to the intermediate pressure (two-stage), or the
 // parallel compressor; with IHX-2 it is heated by the gas after the gas cooler.
 // Checked against the CoolProp model tools/ref.py (tests/check.ts).
@@ -67,7 +68,7 @@ export interface Inputs {
   apMin?: number;                                // common minimum capacity of the set selection, % of the operating load
   serPref?: Partial<Record<CmpSrc, { S?: string[]; T?: string[] }>>;   // preferred series of every manufacturer (none: all)
   cmpMan?: Partial<Record<StageKey, boolean>>;  // suction lines with a set edited by hand (others follow the selection)
-  // two-stage: liquid injection into the MT (HP stage) suction header, liquid taken after the receiver: as much as keeps
+  // two-stage: liquid injection into the MT (HP stage) suction header, liquid taken after the receiver (after the MT-suction subcooler when it is on): as much as keeps
   // the HP discharge at injT2, C, but the suction superheat not below injSH, K (never below INJ_SH_MIN)
   injMode: 'on' | 'off'; injT2: number; injSH: number;
   _inj?: number;                                 // internal: injected flow of the current iteration, kg/s
@@ -82,6 +83,12 @@ export interface Inputs {
   cLoss: number;                                 // share of the compressor power lost as heat from the shell to the room (the gas
                                                  // gets 1 - cLoss of the work: lower discharge temperature and heat to the GCs)
   scMin: number;                                 // least subcooling after the gas cooler in subcritical operation, K (stable HPV control)
+  // liquid subcooler from the MT suction (two-stage plants and single-stage MT plants): all the receiver liquid is its
+  // hot side, before IHX-1; part of the liquid after it goes through its own expansion valve to the cold side, boils
+  // at the pressure of the MT suction header (the HP suction, or the main suction of a single-stage MT plant) plus its
+  // cold-side drop, leaves superheated by mscSH and mixes at that suction. The liquid leaves mscDT above the boiling
+  // temperature at the cold inlet (pinch at the cold end); mscDT, mscSH, K; dpmh / dpmc - hot / cold side drops, bar
+  mscMode: 'on' | 'off'; mscDT: number; mscSH: number; dpmh: number; dpmc: number;
 }
 export type Feed = 'dx' | 'pump';
 /** receiver pressure by default, bar: +7 C saturation, +2 C with the AC exchanger (its water leaves at 7 C) */
@@ -103,6 +110,7 @@ export const DEFAULTS: Inputs = {
   cmpSrc: 'eta', cmp: { CM: [], HP: [], PAR: [], LT2: [], MT2: [] }, fMin: 30, fMax: 60, cmpPhys: 'poly',
   injMode: 'off', injT2: 125, injSH: 10,
   wMT: 25, wLT: 50, wT3: 5, wPrec: 35, wPmin: 45, scMin: 2, cLoss: 0.05,
+  mscMode: 'off', mscDT: 5, mscSH: 5, dpmh: 0.1, dpmc: 0.1,
 };
 /** liquid injection never brings the HP suction superheat below this, K */
 export const INJ_SH_MIN = 10;
@@ -126,15 +134,16 @@ export const T2_HIGH = 150;
 
 export interface Point { p: number; T: number; h: number; s: number }
 export type PtId = '1' | 'i1' | 'ix' | 'i1s' | 'i2' | 'pm' | 'i3' | 'b1' | 'b1x' | 'b2' | 'b5' | 'b6' | 'Ly' | 'n5' | 'n6' | 'n1' | 'n2' | 'ms' | 'c2' | '2s' | 'p2' | 'p2s' | '2' | '2x' | 'a' | 'b' | 'c' | '3' | '3s' | '3x' | 'r0' | 'r' | 'L' | 'Lx' | 'V' | 'F' | 'Fx' | '5' | '6' | '7' | '1x' | 'm5' | 'm6' | 'i3a' | 'j'
-  | 'u1' | 'u2' | 'u3' | 'v1' | 'v2' | 'v3' | 'y1' | 'y2' | 'y3' | 'z1' | 'z2' | 'z3';   // pumped lines: circulation-receiver liquid, after the pump, evaporator outlet (LT-1, LT-2, MT-1, MT-2)
-export const PT_IDS: PtId[] = ['1', 'i1', 'b6', 'b1x', 'b1', 'b2', 'ix', 'i1s', 'i2', 'pm', 'ms', 'i3a', 'j', 'i3', 'c2', '2s', 'p2', 'p2s', '2', '2x', 'a', 'b', 'c', '3', '3s', '3x', 'r0', 'r', 'L', 'Lx', 'V', 'F', 'Fx', '5', '6', '7', '1x', 'Ly', 'b5', 'm5', 'm6', 'n5', 'n6', 'n1', 'n2', 'u1', 'u2', 'u3', 'v1', 'v2', 'v3', 'y1', 'y2', 'y3', 'z1', 'z2', 'z3'];
+  | 'u1' | 'u2' | 'u3' | 'v1' | 'v2' | 'v3' | 'y1' | 'y2' | 'y3' | 'z1' | 'z2' | 'z3'
+  | 'k1' | 'k2' | 'k3' | 'ss';   // MT-suction subcooler: liquid after it, cold inlet, cold outlet; single stage: evaporator gas at the suction before the mixing   // pumped lines: circulation-receiver liquid, after the pump, evaporator outlet (LT-1, LT-2, MT-1, MT-2)
+export const PT_IDS: PtId[] = ['1', 'i1', 'b6', 'b1x', 'b1', 'b2', 'ix', 'i1s', 'i2', 'pm', 'ms', 'i3a', 'j', 'i3', 'c2', '2s', 'p2', 'p2s', '2', '2x', 'a', 'b', 'c', '3', '3s', '3x', 'r0', 'r', 'L', 'Lx', 'V', 'F', 'Fx', '5', '6', '7', '1x', 'Ly', 'b5', 'm5', 'm6', 'n5', 'n6', 'n1', 'n2', 'u1', 'u2', 'u3', 'v1', 'v2', 'v3', 'y1', 'y2', 'y3', 'z1', 'z2', 'z3', 'k1', 'k2', 'k3', 'ss'];
 /** the narrowest place of a gas-cooler stage; q is the share of the whole gas-cooler load counted from the cold end */
 /** GC-4: air-cooled, brings the gas to T3; q1 is its share of the whole gas-cooler load (from the cold end) */
 /** AC exchanger between the HPV and the receiver; dT is the smallest water - CO2 temperature difference */
 export interface AcHx { on: boolean; Q: number; mw: number; dT: number; Tin: number; Tout: number }
 export interface AirGc { on: boolean; en: boolean; Q: number; Tin: number; Tout: number; pin: number; pout: number; q0: number; q1: number }
 export interface Stage { en: boolean; last: boolean; Q: number; mw: number; dT: number; q: number; T: number; Tw: number; on: boolean; q0: number; q1: number; Tin: number; Tout: number; pin: number; pout: number }
-export const ED_KEYS = ['CM', 'IC', 'CM2', 'CMP', 'DMIX', 'DL', 'GC1', 'GC2', 'GC3', 'GC4', 'SC', 'IHX2', 'HPV', 'AC', 'FGV', 'MIX', 'IHX', 'IHX3', 'EEV', 'EEV2', 'EEVMT', 'EPR', 'PU1', 'CR1', 'PU2', 'CR2', 'PU3', 'CR3', 'PU4', 'CR4', 'SL', 'SL2', 'SL3', 'CM4', 'CM5', 'LMIX', 'INJ'] as const;
+export const ED_KEYS = ['CM', 'IC', 'CM2', 'CMP', 'DMIX', 'DL', 'GC1', 'GC2', 'GC3', 'GC4', 'SC', 'IHX2', 'HPV', 'AC', 'FGV', 'MIX', 'IHX', 'IHX3', 'EEV', 'EEV2', 'EEVMT', 'EPR', 'PU1', 'CR1', 'PU2', 'CR2', 'PU3', 'CR3', 'PU4', 'CR4', 'SL', 'SL2', 'SL3', 'CM4', 'CM5', 'LMIX', 'INJ', 'MSC', 'EEVSC', 'SCMIX'] as const;
 export type EdKey = typeof ED_KEYS[number];
 export interface Result {
   ok: boolean; err?: string; warn: string[];
@@ -167,6 +176,9 @@ export interface Result {
   pu: (PumpRes | null)[]; Wp: number;
   cs: Partial<Record<StageKey, StageState>>;   // state of every compressor stage (suction, discharge, mass flow)
   cmp: StageRes[];                 // compressor models: allocation of every stage (empty with manual efficiencies)
+  // MT-suction subcooler: on (switched on and possible in this plant), working (it cools the liquid), cold-side flow,
+  // kg/s, duty, W, smallest temperature difference, K, boiling temperature at the cold inlet, C
+  msc: { on: boolean; act: boolean; m: number; Q: number; dT: number; Te: number; SH: number };   // SH - superheat reached, K
   nr: boolean; mLh: number; mFx: number;   // no receiver; liquid through the IHXs; IHX-2 cold (flash) flow, kg/s   // pumped lines LT-1, LT-2, MT-1, MT-2 (null: direct expansion); power of all the pumps, W
 }
 
@@ -193,6 +205,13 @@ function stageOut(pIn: number, pOut: number, hIn: number, hLo: number, Twi: numb
 }
 
 /** the system has no receiver (see solve) */
+/** the MT-suction subcooler: two-stage or single-stage MT plant with a receiver, every evaporator line direct
+ *  expansion (with a pumped line the subcooled liquid would only feed a circulation receiver) */
+export function mscAvail(i: Inputs): boolean {
+  const two = i.sys === 's2' || i.sys === 's2p';
+  const pumped = i.feed === 'pump' || (i.lt2Mode === 'on' && i.feed2 === 'pump') || (two && !i.noMT && i.feedMT === 'pump') || (hasMT2(i) && i.feedMT2 === 'pump');
+  return (two || !!i.mainMT) && !pumped;
+}
 export function noReceiver(i: Inputs): boolean {
   const two = i.sys === 's2' || i.sys === 's2p', par = i.sys === 's1p' || i.sys === 's2p';
   return !par && i.feed === 'pump' && (i.lt2Mode !== 'on' || i.feed2 === 'pump') && (!two || (i.feedMT === 'pump' && (i.mt2Mode !== 'on' || i.feedMT2 === 'pump')));
@@ -246,6 +265,7 @@ function solveCycle(inp: Inputs): Result {
 }
 function solveCycle0(inp: Inputs): Result {
   const bad = (err: string): Result => ({ ok: false, err, warn: [] } as unknown as Result);
+  const warn: string[] = [];
   // IHX-1 and IHX-2 can be switched off: no heat exchange and no pressure drop then
   const ihx1 = inp.ihxMode !== 'off';
   const sy = inp.sys, two = sy === 's2' || sy === 's2p', par = sy === 's1p' || sy === 's2p', ihx2 = (two || par) && inp.ihx2Mode !== 'off';
@@ -268,7 +288,9 @@ function solveCycle0(inp: Inputs): Result {
   const pc = pg + (airOn ? dp(inp.dp4) : 0), pb = pc + (en[2] ? dp(inp.dp3) : 0), pa = pb + (en[1] ? dp(inp.dp2) : 0), p2x = pa + (en[0] ? dp(inp.dp1) : 0), pD = p2x + dp(inp.dpd);
   // external subcooler after GC-4: brings the gas to Tsc with its own pressure drop
   const scOn = inp.scMode === 'on', psc = pg - (scOn ? dp(inp.dpsc) : 0);
-  const p3x = psc - (ihx2 ? dp(inp.dpx2h) : 0), pl = pr - (ihx1 ? dp(inp.dpxh) : 0);
+  // MT-suction subcooler: two-stage plants and single-stage MT plants with a receiver; its hot side comes before IHX-1
+  const mscOn = inp.mscMode === 'on' && !nr && mscAvail(inp);
+  const plq = pr - (mscOn ? dp(inp.dpmh) : 0), p3x = psc - (ihx2 ? dp(inp.dpx2h) : 0), pl = plq - (ihx1 ? dp(inp.dpxh) : 0);
   if (pD > LIMITS.pMax || pg < pe * 1.3) return bad('err.prange');
   if (pS < LIMITS.pMin * 1.05) return bad('err.dplow');
   if (!(nr && !two) && !(pl > p5 * 1.01) || pr >= Math.min(p3x, CRIT.p - 0.3e5)) return bad('err.prec');
@@ -311,6 +333,13 @@ function solveCycle0(inp: Inputs): Result {
     if (!(pr > pMT2 * 1.01)) return bad('err.flashmid');
     if (!(pl > (pMT2 + (inp.feedMT2 === 'pump' ? 0 : dp(inp.dpe))) * 1.01)) return bad('err.mtliq');
   }
+  // subcooler cold side: boils from pci (its drop above the suction header) and leaves at the suction header pco
+  // (the HP suction, or the main suction of a single-stage MT plant) superheated by mscSH
+  const pco = mscOn ? (two ? pMT : pS) : NaN, pci = pco + (mscOn ? dp(inp.dpmc) : 0);
+  if (mscOn && !(inp.mscDT >= 0.5 && inp.mscDT <= 30 && inp.mscSH >= 0 && inp.mscSH <= 40)) return bad('err.mscin');
+  if (mscOn && !(plq > pci * 1.01)) return bad('err.mscp');
+  const Tmsc = mscOn ? satP(pci).T : NaN, Tco = mscOn ? satP(pco).T : NaN;
+  let hmsco = NaN, mscSHe = NaN;                           // cold outlet enthalpy and the superheat reached, K
   // pumped lines (their circulation receivers at the evaporation pressures)
   const puRaw = [pumpLine(inp.feed === 'pump', pe, inp.pn, inp.pH, inp.pEta), pumpLine(lt2 && inp.feed2 === 'pump', pe2, inp.pn2, inp.pH2, inp.pEta2),
     pumpLine(two && inp.feedMT === 'pump', two ? satT(inp.TeMT).p : pe, inp.pnMT, inp.pHMT, inp.pEtaMT), pumpLine(mt2 && inp.feedMT2 === 'pump', mt2 ? satT(inp.TeMT2).p : pe, inp.pnMT2, inp.pHMT2, inp.pEtaMT2)];
@@ -344,6 +373,7 @@ function solveCycle0(inp: Inputs): Result {
   const nr2 = nr && two;
   let gM = 0, gMres = Infinity;
   let x = 0, q2 = 0, qac = 0, h3x = h3, hr = h3, hFx = rec.hv, hLin = rec.hl, TLin = rec.T, rc = 1, h7 = h6, T7 = Te;
+  let hX = rec.hl, TX = rec.T, mscAct = false, mSC = 0;   // liquid after the subcooler (IHX-1 hot inlet); cold-side flow
   let hLx = rec.hl, hLy = rec.hl, mLh = NaN, q1 = 0, Q3 = 0, h1x = h6, h1b = h6b, me = NaN, me2 = 0, mMT1 = 0, mMT2 = 0, mL = NaN, m = NaN, acQ = 0, acRes = 0;
   for (let o = 0; o < 200; o++) {
     // receiver: flash-gas share x; IHX-2 heats the flash gas with the gas after the gas cooler, its duty q2 per kg
@@ -360,10 +390,27 @@ function solveCycle0(inp: Inputs): Result {
     x = Math.min(1, Math.max(0, (hr - rec.hl) / (rec.hv - rec.hl)));
     if (hr >= rec.hv) return bad(acOn ? 'err.acbig' : 'err.noliq');
     hFx = rec.hv + (x + (nr2 ? gM : 0) > 0 ? q2 / (x + (nr2 ? gM : 0)) : 0); hLin = x > 0 ? rec.hl : hr; TLin = Tph(pr, hLin);
+    // subcooler: the liquid leaves mscDT above the boiling at the cold inlet; it idles when the receiver liquid is not
+    // warmer than that (or that temperature would not be liquid after its pressure drop)
+    hX = hLin; mscAct = false;
+    // the superheat cannot exceed what the liquid inlet allows with the pinch at the hot end too (a colder receiver
+    // liquid): there it is cut to that and a warning is given
+    if (mscOn) {
+      const Tq = Tmsc + inp.mscDT;
+      if (TLin > Tq + 0.05 && Tq < satP(plq).T - 0.05) {
+        hX = hpT(plq, Tq); mscAct = true;
+        mscSHe = Math.max(0, Math.min(inp.mscSH, TLin - inp.mscDT - Tco));
+        hmsco = mscSHe < 0.05 ? satP(pco).hv : hpT(pco, Tco + mscSHe);
+      }
+    }
+    TX = Tph(plq, hX);
     // IHX-1: all the receiver liquid is the hot side, the LT-1 suction gas the cold side (in s1 the flash gas joins
     // it before); then IHX-3 (LT-2 line): all the liquid after IHX-1 against the LT-2 suction gas. The flows depend on
     // the liquid enthalpy after both and the other way round: fixed-point iteration.
-    hLx = hLin; hLy = hLin; h1x = h6; h1b = h6b;
+    hLx = hX; hLy = hX; h1x = h6; h1b = h6b;
+    // subcooler cold flow per kg of the liquid it cools for the lines and the injection (taken after it):
+    // (mLh + gInj + mSC)(hLin - hX) = mSC (hmsco - hX)
+    const kSC = mscAct ? (hLin - hX) / (hmsco - hLin) : 0;
     for (let it = 0; it < 300; it++) {
       // line flow = (cooling + pump heat) / enthalpy rise from the liquid after the IHXs to the line outlet
       // without a receiver its own line (MT-1 / LT-1) takes the receiver liquid directly, the others the liquid after the IHXs
@@ -372,13 +419,14 @@ function solveCycle0(inp: Inputs): Result {
       me2 = lt2 ? Math.max(0, inp.Q0LT2) * 1e3 * (1 + kp[1]) / (h6b - hLy) : 0;
       me = inp.Q0 * 1e3 * (1 + kp[0]) / (h6 - (nr && !two ? hLin : hLy));
       if (!(me > 0) || !isFinite(me)) return bad('err.scale');
-      // in s1 the flash gas of all the liquid (LT-2 and MT-2 lines too) joins the LT-1 suction: cold flow per kg of the LT-1 flow
-      rc = rc0 ? 1 + x / (1 - x) * (me + me2 + mMT2) / me : 1;
+      mSC = kSC * (me + me2 + mMT1 + mMT2 + gInj);          // no subcooler without a receiver
+      // in s1 the flash gas of all the liquid (LT-2 and MT-2 lines and the subcooler too) joins the LT-1 suction: cold flow per kg of the LT-1 flow
+      rc = rc0 ? 1 + x / (1 - x) * (me + me2 + mMT2 + mSC) / me : 1;
       h7 = rc0 ? (h6 + (rc - 1) * rec.hv) / rc : h6; T7 = Tph(pe, h7);
-      mL = me + me2 + mMT1 + mMT2 + gInj;                   // all the liquid (the injection taken after the receiver)
-      mLh = mL - gInj - (nr ? (two ? mMT1 : me) : 0);       // the liquid through the IHXs
-      const Q1 = TLin > T7 && mLh > 0 ? eps * Math.max(0, Math.min(me * rc * (hpT(p1x, TLin) - h7), mLh * (hLin - hpT(pl, T7)))) : 0;
-      const hxn = hLin - (mLh > 0 ? Q1 / mLh : 0), TLx = Tph(pl, hxn), T6b = lt2 ? Tph(pe2, h6b) : NaN;
+      mL = me + me2 + mMT1 + mMT2 + gInj + mSC;             // all the liquid (the injection taken after the receiver)
+      mLh = mL - gInj - mSC - (nr ? (two ? mMT1 : me) : 0); // the liquid through the IHXs
+      const Q1 = TX > T7 && mLh > 0 ? eps * Math.max(0, Math.min(me * rc * (hpT(p1x, TX) - h7), mLh * (hX - hpT(pl, T7)))) : 0;
+      const hxn = hX - (mLh > 0 ? Q1 / mLh : 0), TLx = Tph(pl, hxn), T6b = lt2 ? Tph(pe2, h6b) : NaN;
       const Q3n = lt2 && TLx > T6b && mLh > 0 ? eps3 * Math.max(0, Math.min(me2 * (hpT(pe2, TLx) - h6b), mLh * (hxn - hpT(pl, T6b)))) : 0;
       const hyn = hxn - (mLh > 0 ? Q3n / mLh : 0), h1n = h7 + Q1 / (me * rc), h1bn = lt2 ? h6b + (me2 > 0 ? Q3n / me2 : 0) : NaN;
       const done = Math.abs(hyn - hLy) < 1e-6 && Math.abs(h1n - h1x) < 1e-6 && Math.abs(hxn - hLx) < 1e-6;
@@ -396,7 +444,17 @@ function solveCycle0(inp: Inputs): Result {
   // MT-1 gas at the HP suction (after its suction line); MT-2 goes to its own compressor
   // without a receiver the MT-1 vapour leaves with the flash gas (through IHX-2) to the HP suction
   const mMT = nr2 ? 0 : mMT1, hMT = hMT1;
-  const h5 = nr && !two ? hLin : hLy, h1 = h1x, v1 = vph(pS, h1);
+  // the main suction of a single-stage MT plant: the evaporator gas mixes with the subcooler gas
+  const h5 = nr && !two ? hLin : hLy, h1 = !two && mSC > 0 ? (me * rc * h1x + mSC * hmsco) / (me * rc + mSC) : h1x, v1 = vph(pS, h1);
+  // smallest temperature difference of the subcooler (counter-flow; pressure linear in the duty on both sides): the
+  // set pinch is at the cold end, the superheat must fit at the hot end
+  let mscD = NaN;
+  if (mscAct) {
+    mscD = Infinity;
+    for (let k = 0; k < N_PROF; k++) { const f = k / (N_PROF - 1); mscD = Math.min(mscD, Tph(plq + f * (pr - plq), hX + f * (hLin - hX)) - Tph(pci + f * (pco - pci), hX + f * (hmsco - hX))); }
+    if (mscD < inp.mscDT - 0.05) return bad('err.mscsh');
+    if (mscSHe < inp.mscSH - 0.05) warn.push('warn.mscsh');
+  }
   // AC exchanger: water flow and the smallest temperature difference (CO2 boils from the HPV outlet pressure down to
   // the receiver pressure, the water flows against it)
   let acD = NaN;
@@ -408,7 +466,7 @@ function solveCycle0(inp: Inputs): Result {
   const ac = { on: acOn, Q: Qac, mw: acOn ? Qac / (hWater(inp.aci) - hWater(inp.aco)) : 0, dT: acD, Tin: Tph(pra, h3x), Tout: Tph(pr, hr) };
   if (acOn && Qac > 1 && ac.dT < 0) return bad('err.acpinch');
   const acWarn = acOn && Qac > 1 && ac.dT < inp.dac - 0.05;
-  const mf = x * m, mc = me * rc;
+  const mf = x * m, mcE = me * rc, mc = mcE + (two ? 0 : mSC);   // evaporator gas through IHX-1; main compressor flow
   // compressors
   const eta = inp.eta, eta2 = two ? inp.eta2 : NaN, eta3 = par ? inp.eta3 : NaN, eta4 = lt2 ? inp.eta4 : NaN;
   if (!(eta > 0.15 && eta <= 1) || (two && !(eta2 > 0.15 && eta2 <= 1)) || (par && !(eta3 > 0.15 && eta3 <= 1)) || (lt2 && !(eta4 > 0.15 && eta4 <= 1))) return bad('err.eta');
@@ -435,19 +493,19 @@ function solveCycle0(inp: Inputs): Result {
     // the desuperheater cools as far as its minimum approach allows, keeps shHP of superheat at the suction it feeds
     // (after mixing there) and never goes below the dew point
     if (lpp) {
-      sLo = satP(pLo); mP = mLP + mf; mHP = mMT;
+      sLo = satP(pLo); mP = mLP + mf; mHP = mMT + mSC;
       const hTarget = hpT(pLo, sLo.T + Math.max(0, inp.shHP));
       const hLo = Math.min(hix, Math.max(sLo.hv, (mP * hTarget - mf * hFx) / mLP));
       hi2 = icAir ? Math.min(hix, Math.max(hLo, hpT(pLo, inp.icTa))) : stageOut(pmid, pLo, hix, hLo, inp.wici, inp.wico, inp.dic);
-      hPs = (mLP * hi2 + mf * hFx) / mP; hi3 = hMT;
+      hPs = (mLP * hi2 + mf * hFx) / mP; hi3 = mSC > 0 ? (mMT * hMT + mSC * hmsco) / mHP : hMT;
     } else {
-      mfm = sy === 's2' ? mf + (nr2 ? mMT1 : 0) : 0; mHP = mLP + mMT + mfm;
+      mfm = sy === 's2' ? mf + (nr2 ? mMT1 : 0) : 0; mHP = mLP + mMT + mfm + mSC;
       const hTarget = hpT(pMT, smt.T + Math.max(0, inp.shHP));
       // the desuperheater works at pLo (= pMT, or the receiver pressure with _lpRec) and never goes below its dew point
       const sI = pLo === pMT ? smt : satP(pLo);
-      const hLo = Math.min(hix, Math.max(sI.hv, (mHP * hTarget - mMT * hMT - mfm * hFx) / mLP));
+      const hLo = Math.min(hix, Math.max(sI.hv, (mHP * hTarget - mMT * hMT - mfm * hFx - mSC * (mSC > 0 ? hmsco : 0)) / mLP));
       hi2 = icAir ? Math.min(hix, Math.max(hLo, hpT(pLo, inp.icTa))) : stageOut(pmid, pLo, hix, hLo, inp.wici, inp.wico, inp.dic);
-      hi3 = (mLP * hi2 + mMT * hMT + mfm * hFx) / mHP;
+      hi3 = (mLP * hi2 + mMT * hMT + mfm * hFx + (mSC > 0 ? mSC * hmsco : 0)) / mHP;
     }
     // liquid injection into the HP suction: the flow needed for the discharge target, then the mixing with the
     // flow of this iteration
@@ -460,8 +518,8 @@ function solveCycle0(inp: Inputs): Result {
         if (T2of(hMin) >= inp.injT2) { hN = hMin; injLim = true; }
         else { let lo = hMin, hi = hA; for (let k = 0; k < 50; k++) { const mid = 0.5 * (lo + hi); if (T2of(mid) > inp.injT2) hi = mid; else lo = mid; } hN = 0.5 * (lo + hi); }
       } else if (T2of(hA) > inp.injT2) injLim = true;
-      injNeed = hN < hA ? mH0 * (hA - hN) / (hN - hLin) : 0;
-      if (gInj > 0) { mHP = mH0 + gInj; hi3 = (mH0 * hA + gInj * hLin) / mHP; }
+      injNeed = hN < hA ? mH0 * (hA - hN) / (hN - hX) : 0;   // the liquid after the subcooler (the receiver liquid without it)
+      if (gInj > 0) { mHP = mH0 + gInj; hi3 = (mH0 * hA + gInj * hX) / mHP; }
     }
     h2s = hps(pD, sph(pMT, hi3)); const w2 = (h2s - hi3) / eta2; hc2 = hi3 + kq * w2; W2 = mHP * w2;
   }
@@ -486,7 +544,7 @@ function solveCycle0(inp: Inputs): Result {
   const ps = [p2x, pa, pb, pc, pg], W3w = [[inp.w1i, inp.w1o, inp.d1], [inp.w2i, inp.w2o, inp.d2], [inp.w3i, inp.w3o, inp.d3]], hs = [h2];
   for (let k = 0; k < 3; k++) hs.push(!en[k] ? hs[k] : !airOn && k === last ? h3 : stageOut(ps[k], ps[k + 1], hs[k], h3, W3w[k][0], W3w[k][1], W3w[k][2]));
   hs.push(h3);
-  const ha = hs[1], hb = hs[2], hc = hs[3], span = h2 - h3, warn: string[] = [];
+  const ha = hs[1], hb = hs[2], hc = hs[3], span = h2 - h3;
   const st = [0, 1, 2].map(k => {
     const [wi, wo] = W3w[k], hin = hs[k], hout = hs[k + 1], pin = ps[k], pout = ps[k + 1], Q = m * (hin - hout), on = hin - hout > 1;
     const dm = on ? dmin(pin, pout, hout, hin, wi, wo) : { d: NaN, f: 0 };
@@ -510,6 +568,7 @@ function solveCycle0(inp: Inputs): Result {
   // too high a discharge temperature of any running compressor, the LP stages included
   if (Math.max(T2max, two ? Tph(pmid, hi1) : -Infinity, lt2On ? Tph(pq, hq2) : -Infinity) > T2_HIGH) warn.push('warn.t2high');
   if (x === 0) warn.push('warn.sub');
+  if (mscOn && !mscAct) warn.push('warn.mscidle');
   if (quality(pS, h1) < 1 - 1e-6 || (lt2 && quality(pS2, h1b) < 1 - 1e-6)) warn.push('warn.wet');
   const PR = pD / pS, PR1 = two ? pmid / pS : PR, PR2 = two ? pD / pMT : NaN, PR3 = par ? pD / pFout : NaN;
   const Qic = two ? mLP * (hix - hi2) : 0;
@@ -536,7 +595,7 @@ function solveCycle0(inp: Inputs): Result {
   const p5b = pe2 + dpeL[1], pm5 = pMT1 + dpeL[2], pn5 = pMT2 + dpeL[3];   // LT-2, MT-1, MT-2 evaporator inlets (circulation receivers)
   const nan: Point = { p: NaN, T: NaN, h: NaN, s: NaN };
   const pt = {
-    '1': P(pS, h1), i1: two ? P(pmid, hi1) : nan, ix: two ? P(pmid, hix) : nan, i1s: two ? P(pmid, hi1s) : nan, i2: two ? P(pLo, hi2) : nan, pm: lpp ? P(pFout, hPs) : nan, i3: two ? P(pMT, hi3) : nan, i3a: two ? P(pMT, hA) : nan, j: injOn ? P(pMT, hLin) : nan,
+    '1': P(pS, h1), i1: two ? P(pmid, hi1) : nan, ix: two ? P(pmid, hix) : nan, i1s: two ? P(pmid, hi1s) : nan, i2: two ? P(pLo, hi2) : nan, pm: lpp ? P(pFout, hPs) : nan, i3: two ? P(pMT, hi3) : nan, i3a: two ? P(pMT, hA) : nan, j: injOn ? P(pMT, hX) : nan,
     ms: two ? P(pMT, nr2 ? hFx : hMT) : nan,
     b6: lt2 ? P(pe2, h6b) : nan, b1x: lt2 ? P(pe2, h1b) : nan, b1: lt2 ? P(pS2, h1b) : nan, b2: lt2 ? P(pq, hq2) : nan, b5: lt2 ? P(p5b, hLy) : nan,
     c2: P(pD, hc2), '2s': P(pD, h2s), p2: par ? P(pD, hp2) : nan, p2s: par ? P(pD, hp2s) : nan, '2': P(pD, h2), '2x': P(p2x, h2),
@@ -545,11 +604,12 @@ function solveCycle0(inp: Inputs): Result {
     F: P(pFin, rec.hv), Fx: P(pFout, hFx), '5': P(p5, h5), '6': P(pe, h6), '7': P(pe, h7), '1x': P(p1x, h1x),
     ...Object.fromEntries((['u', 'v', 'y', 'z'] as const).flatMap((c, k) => { const q = pu[k], pk = [pe, pe2, pMT1, pMT2][k];
       return q ? [[c + '1', P(pk, q.hl)], [c + '2', P(q.pp, q.hp)], [c + '3', P(pk, q.ho)]] : [[c + '1', nan], [c + '2', nan], [c + '3', nan]]; })),
+    k1: mscOn ? P(plq, hX) : nan, k2: mscAct ? P(pci, hX) : nan, k3: mscAct ? P(pco, hmsco) : nan, ss: !two && mscAct ? P(pS, h1x) : nan,
     m5: two ? P(pm5, nr2 ? hLin : hLy) : nan, m6: two ? P(pMT1, hMT1) : nan, n5: mt2 ? P(pn5, hLy) : nan, n6: mt2 ? P(pMT2, hMT2) : nan, n1: mt2 ? P(pS5, hMT2) : nan, n2: mt2 ? P(pD, hq5) : nan,
   } as Record<PtId, Point>;
   // mass flow through every point, kg/s
   const pm: Partial<Record<PtId, number>> = {
-    '1': mc, '1x': mc, '7': mc, '5': me, '6': me, i1: mc, i1s: mc, ix: mLP, i2: mLP, pm: mP, p2: mP, p2s: mP, i3: mHP, i3a: mH0, j: gInj, ms: mMT,
+    '1': mc, '1x': mcE, '7': mcE, ss: mcE, k1: mLh + gInj + mSC, k2: mSC, k3: mSC, '5': me, '6': me, i1: mc, i1s: mc, ix: mLP, i2: mLP, pm: mP, p2: mP, p2s: mP, i3: mHP, i3a: mH0, j: gInj, ms: mMT,
     c2: two ? mHP : mc, '2s': two ? mHP : mc, '2': m, '2x': m, a: m, b: m, c: m, '3': m, '3s': m, '3x': m, r0: m, r: m,
     L: mL, Lx: mLh, Ly: mLh, V: mf, F: mf, Fx: mf + (nr2 ? mMT1 : 0), m5: mMT1, m6: mMT1, n5: mMT2, n6: mMT2, n1: mMT2, n2: mMT2,
     b6: me2, b1x: me2, b1: me2, b2: me2, b5: me2,
@@ -560,6 +620,9 @@ function solveCycle0(inp: Inputs): Result {
   const ids = PT_IDS.filter(id => {
     if (nr && (two ? ['m5', 'm6', 'y1'] : ['5', '6', '7', 'u1']).includes(id)) return false;   // the receiver is the circulation receiver of that line
     if (id === 'i3a') return false;                                // kept for the exergy balance only
+    if (id === 'k1') return mscOn;
+    if (id === 'k2' || id === 'k3') return mscAct;
+    if (id === 'ss') return !two && mscAct;
     if (inp.noMT && two && (id === 'm5' || id === 'm6' || id === 'ms')) return false;   // LT booster: no MT evaporator
     if (id === 'j') return injOn && gInj > 1e-9;
     if (['i1', 'i1s', 'i2', 'i3', 'm5', 'm6'].includes(id)) return two;
@@ -599,7 +662,7 @@ function solveCycle0(inp: Inputs): Result {
   const tmL = (k: number, Q: number, mm: number, a: PtId, b: PtId) => (pu[k] ? tm(Q, pu[k]!.mc, ('uvyz'[k] + '2') as PtId, ('uvyz'[k] + '3') as PtId) : tm(Q, mm, a, b));
   const Tc = pu[0] ? tm(Q0, pu[0].mc, 'u2', 'u3') : Q0 / (me * (s('6') - s('5'))), Tc2 = tmL(1, Q0LT2, me2, 'b5', 'b6'), TcMT = tmL(2, Q0MT, mMT1, 'm5', 'm6'), TcMT2 = tmL(3, Q0MT2, mMT2, 'n5', 'n6');
   const swd = (k: number) => sWater(W3w[k][1]) - sWater(W3w[k][0]), hwd = (k: number) => hWater(W3w[k][1]) - hWater(W3w[k][0]);
-  const Lin: PtId = x > 0 ? 'L' : 'r', hpOut: PtId = hdr ? 'c2' : '2';
+  const Lin: PtId = x > 0 ? 'L' : 'r', hpOut: PtId = hdr ? 'c2' : '2', LinX: PtId = mscOn ? 'k1' : Lin;
   const ED: Record<EdKey, number> = {
     CM: two ? W1 - mc * ((hi1 - h1) - T0 * (s('i1') - s('1'))) : W1 - mc * ((hc2 - h1) - T0 * (s(hpOut) - s('1'))),
     CM4: lt2 ? W4 - me2 * ((hq2 - h1b) - T0 * (s('b2') - s('b1'))) : 0,
@@ -621,17 +684,23 @@ function solveCycle0(inp: Inputs): Result {
     HPV: T0 * m * (s(acOn ? 'r0' : 'r') - (ihx2 ? s('3x') : s(scOn ? '3s' : '3'))),
     AC: acOn ? T0 * (m * (s('r') - s('r0')) + ac.mw * (sWater(inp.aco) - sWater(inp.aci))) : 0,
     FGV: par ? 0 : T0 * mf * (s('F') - s('V')),
-    MIX: sy === 's1' ? T0 * (mc * s('7') - me * s('6') - mf * s('F')) : lpp ? T0 * (mP * s('pm') - mLP * s('i2') - mf * s('Fx')) : two ? T0 * (mH0 * s('i3a') - mLP * s('i2') - mMT * s('ms') - mfm * s(nr2 ? 'ms' : 'Fx')) : 0,
+    MIX: sy === 's1' ? T0 * (mcE * s('7') - me * s('6') - mf * s('F')) : lpp ? T0 * (mP * s('pm') - mLP * s('i2') - mf * s('Fx')) + (mscAct ? T0 * (mH0 * s('i3a') - mMT * s('ms') - mSC * s('k3')) : 0)
+      : two ? T0 * (mH0 * s('i3a') - mLP * s('i2') - mMT * s('ms') - mfm * s(nr2 ? 'ms' : 'Fx') - (mscAct ? mSC * s('k3') : 0)) : 0,
+    // MT-suction subcooler: the exchanger (with its hot-side drop), its expansion valve, the mixing at the main suction
+    // of a single-stage plant (two-stage: in MIX)
+    MSC: mscOn ? T0 * ((mLh + gInj + mSC) * (s('k1') - s(Lin)) + (mscAct ? mSC * (s('k3') - s('k2')) : 0)) : 0,
+    EEVSC: mscAct ? T0 * mSC * (s('k2') - s('k1')) : 0,
+    SCMIX: !two && mscAct ? T0 * (mc * s('1') - mcE * s('ss') - mSC * s('k3')) : 0,
     // liquid injection: throttling of the receiver liquid and its mixing at the HP suction
-    INJ: injOn && gInj > 0 ? T0 * (mHP * s('i3') - mH0 * s('i3a') - gInj * s(Lin)) : 0,
-    IHX: T0 * (mc * (s('1x') - (sy === 's1' ? s('7') : s('6'))) + mLh * (s('Lx') - s(Lin))),
+    INJ: injOn && gInj > 0 ? T0 * (mHP * s('i3') - mH0 * s('i3a') - gInj * s(LinX)) : 0,
+    IHX: T0 * (mcE * (s('1x') - (sy === 's1' ? s('7') : s('6'))) + mLh * (s('Lx') - s(LinX))),
     IHX3: lt2 ? T0 * (me2 * (s('b1x') - s('b6')) + mLh * (s('Ly') - s('Lx'))) : 0,
     EEV: nr && !two ? 0 : T0 * me * (s('5') - s('Ly')),
     EEV2: lt2 ? T0 * me2 * (s('b5') - s('Ly')) : 0,
     EEVMT: two || mt2 ? T0 * ((!two || nr2 ? 0 : mMT1 * (s('m5') - s('Ly'))) + (mt2 ? mMT2 * (s('n5') - s('Ly')) : 0)) : 0,
     // MT-1 suction line to the HP suction
     EPR: two ? (nr2 ? T0 * mfm * (s('ms') - s('Fx')) : T0 * mMT1 * (s('ms') - s('m6'))) : 0,
-    SL: T0 * mc * (s('1') - s('1x')),
+    SL: T0 * mcE * (s(!two && mscAct ? 'ss' : '1') - s('1x')),
     SL2: lt2 ? T0 * me2 * (s('b1') - s('b1x')) : 0,
     // pump (with the evaporator circuit) and circulation receiver (feed and wet return in, gas and liquid out) of a pumped line
     PU1: 0, CR1: 0, PU2: 0, CR2: 0, PU3: 0, CR3: 0, PU4: 0, CR4: 0,
@@ -661,6 +730,9 @@ function solveCycle0(inp: Inputs): Result {
     if (k === 'IHX3') return lt2 && eps3 > 0;
     if (k === 'LMIX') return two && lt2;
     if (k === 'INJ') return injOn && gInj > 0;
+    if (k === 'MSC') return mscOn;
+    if (k === 'EEVSC') return mscAct;
+    if (k === 'SCMIX') return !two && mscAct;
     if (k === 'CMP') return par;
     if (k === 'DMIX') return hdr;
     if (k === 'IHX2') return ihx2;
@@ -688,10 +760,11 @@ function solveCycle0(inp: Inputs): Result {
   return {
     ok: true, warn, cs, cmp: [], sys: sy, two, par, ihx1, ihx2, mainMT: !two && !!inp.mainMT, noMT: two && !!inp.noMT, ids, pt, pe, pS, pD, pMT, pmid, PR, PR1, PR2, PR3, eta, eta2, eta3,
     Vact: mc * v1 * 3600, VactHP: two ? mHP * vph(pMT, hi3) * 3600 : NaN, VactP: par ? mP * vph(pFout, hPs) * 3600 : NaN, VactLT2: lt2 ? me2 * vph(pS2, h1b) * 3600 : NaN, PR4: lt2 ? pq / pS2 : NaN, PR5: mt2 ? pD / pS5 : NaN, VactMT2: mt2 ? mMT2 * vph(pS5, hMT2) * 3600 : NaN,
-    x, x5: quality(p5, h5), x5MT: two ? quality(pm5, hLy) : NaN, m, me, mf, mMT, mLP: mc, mHP, mP, pS2, pMT1, pMT2, lpp, pLo,
+    x, x5: quality(p5, h5), x5MT: two ? quality(pm5, hLy) : NaN, m, me, mf, mMT, mLP: mcE, mHP, mP, pS2, pMT1, pMT2, lpp, pLo,
     Q0, Q0MT, Q0LT2, Q0MT2, Q0tot, W4, W5, me2, mMT1, mMT2, lt2, mt2, x5LT2: lt2 ? quality(p5b, hLy) : NaN, x5MT2: mt2 ? quality(pn5, hLy) : NaN, Tm2: Tc2 - TK, TmMT2: TcMT2 - TK, Qx3, Qgc, Qair, air, Qx, Qx2, Qic, W, W1, W2, W3,
     Qsc, Qloss, Qac, ac, EER: Q0tot / W, COPh: Qgc / W, COPt: (Q0tot + Qgc) / W, T2max, shHP: shHPact, inj, ic, st, prof, ED, edKeys,
-    pm, Tm: Tc - TK, TmMT: TcMT - TK, EDtot, Ecold, Ewat, etaEx: (Ecold + Ewat) / W, pu, Wp, nr, mLh, mFx: mf + (nr2 ? mMT1 : 0),
+    pm, Tm: Tc - TK, TmMT: TcMT - TK, EDtot, Ecold, Ewat, etaEx: (Ecold + Ewat) / W, pu, Wp, nr, mLh,
+    msc: { on: mscOn, act: mscAct, m: mSC, Q: mscOn ? (mLh + gInj + mSC) * (hLin - hX) : 0, dT: mscD, Te: Tmsc, SH: mscSHe }, mFx: mf + (nr2 ? mMT1 : 0),
   };
 }
 

@@ -89,7 +89,11 @@ def solve(i):
     pb = pc + (d['dp3'] if en[2] else 0); pa = pb + (d['dp2'] if en[1] else 0); p2x = pa + (d['dp1'] if en[0] else 0); pD = p2x + d['dpd']
     sc = i.get('scOn', False); psc = pg - (i.get('dpsc', 0.0) * 1e5 if sc else 0.0)   # external subcooler after GC-4
     p3x = psc - (d['dpx2h'] if ihx2 else 0)            # HPV inlet
-    pl = pr - d['dpxh']                                # LT liquid after IHX-1
+    # MT-suction subcooler (two-stage, single-stage MT; needs a receiver, not with any pumped line): all the receiver
+    # liquid before IHX-1
+    msc = i.get('mscOn', False) and not nr and (two or i.get('mainMT', False)) and not (pump[0] or (lt2 and pump[1]) or (two and pump[2]) or (mt2 and pump[3]))
+    plq = pr - (i.get('dpmh', 0.0) * 1e5 if msc else 0.0)
+    pl = plq - d['dpxh']                               # LT liquid after IHX-1
     if not ((nr and not two or pl > p5 * 1.01) and pr < min(p3x, PC - 0.3e5)): raise ValueError('receiver pressure')
     # s2p: the LP stage discharges either to the HP (MT) compressor suction or to the parallel compressor suction
     lpp = sy == 's2p' and i.get('lpTo', 'mt') == 'par'
@@ -104,6 +108,10 @@ def solve(i):
         if lt2 and not pS2 * 1.05 < pmid: raise ValueError('MT pressure')
         # the liquid after IHX-1 must be above every MT evaporator inlet (evaporation pressure + evaporator drop)
         if not pl > max(0 if nr else pMT1 + (0.0 if pump[2] else d['dpe']), pMT2 + (0.0 if pump[3] else d['dpe']) if mt2 else 0) * 1.01: raise ValueError('MT liquid pressure')
+    if msc:   # cold side: boils from its drop above the suction header (HP suction / main suction), leaves there superheated
+        pco = pMT if two else pS; pci = pco + i.get('dpmc', 0.0) * 1e5
+        if not plq > pci * 1.01: raise ValueError('subcooler pressure')
+        Tmsc = sat(p=pci)['T']; Tco = sat(p=pco)['T']
     # flash-gas path: inlet pressure of the IHX-2 cold side (after the bypass valve or at the receiver) and outlet
     pFin = pe if sy == 's1' else (pMT + d['dpx2c'] if sy == 's2' and not nr else pr)
     pFout = pFin - (d['dpx2c'] if ihx2 else 0)
@@ -139,25 +147,37 @@ def solve(i):
         xg = x + (gM if nr2 else 0.0); hFx = rec['hv'] + (q2 / xg if xg > 0 else 0.0)
         hLin = rec['hl'] if x > 0 else hr
         TLin = Tph(pr, hLin)
+        # subcooler: liquid out at the cold-inlet boiling + pinch; idle when the liquid is not warmer; the superheat cut
+        # to what the pinch at the hot end allows
+        hX, act, hmsco, SHe = hLin, False, 0.0, float('nan')
+        if msc:
+            Tq = Tmsc + i['mscDT']
+            if TLin > Tq + 0.05 and Tq < sat(p=plq)['T'] - 0.05:
+                hX = hpT(plq, Tq); act = True
+                SHe = max(0.0, min(i['mscSH'], TLin - i['mscDT'] - Tco))
+                hmsco = sat(p=pco)['hv'] if SHe < 0.05 else hpT(pco, Tco + SHe)
+        TX = Tph(plq, hX)
+        kSC = (hLin - hX) / (hmsco - hLin) if act else 0.0
         # IHX-1: all the liquid (hot) against the LT-1 suction (cold; in s1 with the flash gas of all the liquid);
         # IHX-3: all the liquid after IHX-1 against the LT-2 suction. Fixed-point iteration on the liquid states.
         if two:
             hMT1 = hpT(pMT1, i['TeMT'] + i['SHMT']) if i['SHMT'] >= 0.05 and not pump[2] else sat(p=pMT1)['hv']
             hMT2 = (hpT(pMT2, i['TeMT2'] + i['SHMT2']) if i['SHMT2'] >= 0.05 and not pump[3] else sat(p=pMT2)['hv']) if mt2 else 0.0
-        hLx = hLy = hLin; h1x = h6; h1b = h6b if lt2 else 0.0; me = 1.0
+        hLx = hLy = hX; h1x = h6; h1b = h6b if lt2 else 0.0; me = 1.0
         for _ in range(300):
             mMT1 = i.get('Q0MT', 0.0) * 1e3 * (1 + kp[2]) / (hMT1 - (hLin if nr2 else hLy)) if two else 0.0
             mMT2 = i.get('Q0MT2', 0.0) * 1e3 * (1 + kp[3]) / (hMT2 - hLy) if mt2 else 0.0
             me2 = i['Q0LT2'] * 1e3 * (1 + kp[1]) / (h6b - hLy) if lt2 else 0.0
             me = i['Q0'] * 1e3 * (1 + kp[0]) / (h6 - (hLin if nr and not two else hLy))
             if not me > 0: raise ValueError('flows')
-            rc = 1 + x / (1 - x) * (me + me2) / me if sy == 's1' else 1.0   # s1: the flash gas of all the liquid joins the LT-1 suction
+            mSC = kSC * (me + me2 + mMT1 + mMT2)                       # subcooler cold side (taken after it)
+            rc = 1 + x / (1 - x) * (me + me2 + mSC) / me if sy == 's1' else 1.0   # s1: the flash gas of all the liquid joins the LT-1 suction
             h7 = (h6 + (rc - 1) * rec['hv']) / rc
             T7 = Tph(pe, h7)
-            mL = me + me2 + mMT1 + mMT2
-            mLh = mL - ((mMT1 if two else me) if nr else 0.0)      # the liquid through the IHXs
-            Q1 = eps * (max(0.0, min(me * rc * (hpT(p1x, TLin) - h7), mLh * (hLin - hpT(pl, T7)))) if TLin > T7 and mLh > 0 else 0.0)
-            hxn = hLin - (Q1 / mLh if mLh > 0 else 0.0); TLx = Tph(pl, hxn)
+            mL = me + me2 + mMT1 + mMT2 + mSC
+            mLh = mL - mSC - ((mMT1 if two else me) if nr else 0.0)      # the liquid through the IHXs
+            Q1 = eps * (max(0.0, min(me * rc * (hpT(p1x, TX) - h7), mLh * (hX - hpT(pl, T7)))) if TX > T7 and mLh > 0 else 0.0)
+            hxn = hX - (Q1 / mLh if mLh > 0 else 0.0); TLx = Tph(pl, hxn)
             Q3 = 0.0
             if lt2:
                 T6b = Tph(pe2, h6b)
@@ -169,13 +189,17 @@ def solve(i):
         mMT1 = i.get('Q0MT', 0.0) * 1e3 * (1 + kp[2]) / (hMT1 - (hLin if nr2 else hLy)) if two else 0.0
         mMT2 = i.get('Q0MT2', 0.0) * 1e3 * (1 + kp[3]) / (hMT2 - hLy) if mt2 else 0.0
         mMT = 0.0 if nr2 else mMT1; hMT = hMT1 if two else 0.0          # MT-2 has its own compressor
-        h1 = h1x
+        h1 = (me * rc * h1x + mSC * hmsco) / (me * rc + mSC) if not two and mSC > 0 else h1x   # single stage: subcooler gas at the main suction
         h5 = hLin if nr and not two else hLy
         m = mL / (1 - x)
         qn = Qac / m; gMn = mMT1 / m if nr2 else 0.0
         if abs(qn - qac) < 1e-7 and abs(gMn - gM) < 1e-12: qac = qn; break
         qac = qn; gM = gMn
-    mf = x * m; mc = me * rc         # GC flow, flash gas, main (LP) compressor flow
+    mscD = float('nan')
+    if act:   # smallest temperature difference of the subcooler (counter-flow, pressures linear in the duty)
+        mscD = min(Tph(plq + f * (pr - plq), hX + f * (hLin - hX)) - Tph(pci + f * (pco - pci), hX + f * (hmsco - hX)) for f in np.linspace(0, 1, N_PROF))
+        if mscD < i['mscDT'] - 0.05: raise ValueError('subcooler pinch')
+    mf = x * m; mc = me * rc + (0.0 if two else mSC)   # GC flow, flash gas, main (LP) compressor flow
     eta = i['eta']
     s1 = sph(pS, h1)
     hi1 = hi2 = hi3 = hP2 = None; W2 = W3 = W4 = 0.0; mP = mf; hPs = hFx      # parallel compressor flow and suction
@@ -193,18 +217,18 @@ def solve(i):
         w1 = (hps(pmid, s1) - h1) / eta; hi1 = h1 + w1; W1 = mc * w1
         hix = (me * hi1 + me2 * hq2) / mLP if lt2 else hi1
         if lpp:   # LP gas joins the flash gas at the parallel suction; the HP compressor takes the MT gas only
-            slo = sat(p=pLo); mP = mLP + mf; mHP = mMT
+            slo = sat(p=pLo); mP = mLP + mf; mHP = mMT + mSC
             htarget = hpT(pLo, slo['T'] + i.get('shHP', 10.0))
             hlo = min(hix, max(slo['hv'], (mP * htarget - mf * hFx) / mLP))
             hi2 = stage(pmid, pLo, hix, hlo, *i['wic'])
-            hPs = (mLP * hi2 + mf * hFx) / mP; hi3 = hMT
+            hPs = (mLP * hi2 + mf * hFx) / mP; hi3 = (mMT * hMT + mSC * hmsco) / mHP if mSC > 0 else hMT
         else:
             mfm = mf + (mMT1 if nr2 else 0.0) if sy == 's2' else 0.0                       # flash gas mixing at the HP suction
-            mHP = mLP + mMT + mfm
+            mHP = mLP + mMT + mfm + mSC
             htarget = hpT(pMT, smt['T'] + i.get('shHP', 10.0))
-            hlo = min(hix, max(smt['hv'], (mHP * htarget - mMT * hMT - mfm * hFx) / mLP))   # never below the dew point
+            hlo = min(hix, max(smt['hv'], (mHP * htarget - mMT * hMT - mfm * hFx - mSC * hmsco) / mLP))   # never below the dew point
             hi2 = stage(pmid, pMT, hix, hlo, *i['wic'])
-            hi3 = (mLP * hi2 + mMT * hMT + mfm * hFx) / mHP
+            hi3 = (mLP * hi2 + mMT * hMT + mfm * hFx + mSC * hmsco) / mHP
         w2 = (hps(pD, sph(pMT, hi3)) - hi3) / i['eta2']; h2 = hi3 + w2; W2 = mHP * w2
     if par:
         w3 = (hps(pD, sph(pFout, hPs)) - hPs) / i['eta3']; hP2 = hPs + w3; W3 = mP * w3
@@ -235,7 +259,8 @@ def solve(i):
                 m=m, me=me, mf=mf, mMT=mMT, Q0=Q0, Q0MT=Q0MT, W=Wel, W1=W1, W2=W2, W3=W3, Q1=Q[0], Q2=Q[1], Q3=Q[2],
                 Qx=me * q1, Qx2=m * q2, Qx3=Q3, Qic=Qic, last=last, EER=(Q0 + Q0MT + Q0MT2 + Q0LT2 + Qac) / Wel, Qsc=Qsc, Q0MT2=Q0MT2, Q0LT2=Q0LT2, W4=W4, W5=W5, Tq5=Tph(pD, hq5) if mt2 else None, TLy=Tph(pl, hLy), T1b=Tph(pS2, h1b) if lt2 else None, Tq2=Tph(pmid if two else pD, hq2) if lt2 else None, Qac=Qac, dac=dac, Tr=Tph(pr, hr), x_=x, COPh=(sum(Q) + Qic) / Wel, d3=d3, bal=bal,
                 Ti1=Tph(pmid, hi1) if two else None, Ti2=Tph(pLo, hi2) if two else None, Ti3=Tph(pMT, hi3) if two else None, Tix=Tph(pmid, hix) if two else None,
-                TP2=Tph(pD, hP2) if par else None, TPs=Tph(pFout, hPs) if par else None, mP=mP, Wp=Wp)
+                TP2=Tph(pD, hP2) if par else None, TPs=Tph(pFout, hPs) if par else None, mP=mP, Wp=Wp,
+                msc_m=mSC, msc_Q=(mLh + mSC) * (hLin - hX) if msc else 0.0, msc_act=act, msc_SH=SHe, msc_dT=mscD, Tk1=TX if msc else None, Tk3=Tph(pco, hmsco) if act else None)
 
 DEF = dict(sys='s1', Te=-5.0, SH=5.0, prec=35.0, eta=0.65, eps=0.3, pgc=90.0, T3=25.0, w1=[55.0, 70.0, 5.0], w2=[30.0, 45.0, 3.0], w3=[20.0, 27.0, 3.0],
            Q0=50.0, dpd=0.0, dp1=0.0, dp2=0.0, dp3=0.0, dp4=0.0, dpxh=0.0, dpxc=0.0, dpe=0.0,
@@ -295,6 +320,30 @@ if __name__ == '__main__':
             c.update(acOn=True, Qac=float(rng.uniform(5, 60)), dpac=float(rng.uniform(0, 0.5)), aci=float(rng.uniform(10, 20)), aco=0.0)
             c['aco'] = c['aci'] - float(rng.uniform(3, 7))
         cases.append(c)
+    # MT-suction subcooler: two-stage plants and single-stage MT plants, with its own random sequence
+    rng2 = np.random.default_rng(29)
+    for k in range(48):
+        c = dict(DEF); sy = ['s2', 's2p', 's1', 's1p'][k % 4]; c['sys'] = sy
+        c.update(eps=float(rng2.uniform(0, 0.8)), pgc=float(rng2.uniform(78, 115)), T3=float(rng2.uniform(22, 38)), eta=float(rng2.uniform(0.55, 0.75)), Q0=float(rng2.uniform(10, 150)),
+                 eps2=float(rng2.uniform(0, 0.8)), eta3=float(rng2.uniform(0.55, 0.75)), SH=float(rng2.uniform(0, 12)))
+        w3i = c['T3'] + float(rng2.uniform(-8, 8)); c['w3'] = [w3i, w3i + float(rng2.uniform(5, 12)), 2.0]
+        if sy.startswith('s2'):
+            c['Te'] = float(rng2.uniform(-40, -20))
+            c.update(TeMT=float(rng2.uniform(-14, 0)), SHMT=float(rng2.uniform(0, 12)), Q0MT=float(rng2.choice([0.0, rng2.uniform(10, 150)])), eta2=float(rng2.uniform(0.55, 0.75)),
+                     wic=[float(rng2.uniform(12, 30)), 0.0, float(rng2.uniform(2, 5))], shHP=float(rng2.choice([10.0, rng2.uniform(0, 20)])))
+            c['wic'][1] = c['wic'][0] + float(rng2.uniform(8, 25))
+            c['prec'] = float(rng2.uniform(sat(T=c['TeMT'])['p'] / 1e5 + 3, min(60.0, c['pgc'] - 5)))
+            if sy == 's2p' and k % 3 == 1: c['lpTo'] = 'par'
+            if k % 5 == 2: c.update(mt2=True, TeMT2=c['TeMT'] - float(rng2.uniform(-5, 5)), SHMT2=float(rng2.uniform(0, 10)), Q0MT2=float(rng2.uniform(5, 40)), eta5=0.65)
+        else:
+            c['Te'] = float(rng2.uniform(-15, 0)); c['mainMT'] = True
+            c['prec'] = float(rng2.uniform(sat(T=c['Te'])['p'] / 1e5 + 3, 55))
+        if k % 3 == 0: c.update(lt2=True, Te2=c['Te'] - float(rng2.uniform(3, 10)), SH2=float(rng2.uniform(0, 10)), Q0LT2=float(rng2.uniform(5, 40)), eps3=float(rng2.uniform(0, 0.6)), eta4=0.65)
+        if k % 2 == 0: c.update(dpxh=float(rng2.uniform(0, 1)), dpxc=float(rng2.uniform(0, 1)), dpe=float(rng2.uniform(0, 1)), dts=float(rng2.uniform(0, 2)), dtsMT=float(rng2.uniform(0, 1.5)))
+        if k % 7 == 3: c['ihx1'] = False
+        c.update(mscOn=True, mscDT=float(rng2.uniform(1, 10)), mscSH=float(rng2.choice([0.0, rng2.uniform(1, 20)])),
+                 dpmh=float(rng2.uniform(0, 0.8)) if k % 2 else 0.0, dpmc=float(rng2.uniform(0, 0.8)) if k % 3 else 0.0)
+        cases.append(c)
     out = []
     for c in cases:
         try:
@@ -308,6 +357,7 @@ if __name__ == '__main__':
     print('s2p LP -> parallel', sum(1 for o in out if o['inp'].get('lpTo') == 'par'), 'cases')
     print('base: EER %.3f COPh %.3f T2 %.1f x %.3f Q1 %.1f Q2 %.1f Q3 %.1f kW W %.2f kW bal %.1e' % (r0['EER'], r0['COPh'], r0['T2'], r0['x'], r0['Q1'] / 1e3, r0['Q2'] / 1e3, r0['Q3'] / 1e3, r0['W'] / 1e3, r0['bal']))
     print('no receiver in', sum(1 for o in out if o['inp']['sys'] in ('s1', 's2') and all(o['inp'].get(f) == 'pump' for f in ('feed',) + (('feed2',) if o['inp'].get('lt2') else ()) + ((('feedMT',) + (('feedMT2',) if o['inp'].get('mt2') else ())) if o['inp']['sys'] == 's2' else ()))), 'cases')
+    print('MT-suction subcooler in', sum(1 for o in out if o['inp'].get('mscOn')), 'cases, working in', sum(1 for o in out if o['res']['msc_act']), ', superheat cut in', sum(1 for o in out if o['res']['msc_act'] and o['res']['msc_SH'] < o['inp']['mscSH'] - 0.05))
     print('pumped lines in', sum(1 for o in out if any(o['inp'].get(f) == 'pump' for f in ('feed', 'feed2', 'feedMT', 'feedMT2'))), 'cases')
     print('LT-2 in', sum(1 for o in out if o['inp'].get('lt2')), 'cases; MT-2 in', sum(1 for o in out if o['inp'].get('mt2')), 'cases; AC exchanger in', sum(1 for o in out if o['inp'].get('acOn')), 'cases')
     print('switched off: GC-1', sum(1 for o in out if o['inp'].get('gc1') is False), 'GC-2', sum(1 for o in out if o['inp'].get('gc2') is False), 'GC-3', sum(1 for o in out if o['inp'].get('gc3') is False),

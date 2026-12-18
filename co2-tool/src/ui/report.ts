@@ -27,6 +27,7 @@ function results(d: ReportData): [string, number, string][] {
     ...r.pu.flatMap((q, k) => (q ? [[`${t('s.pu' + (k + 1))}: ${t('p.circ')}`, q.mc * 3600, t('u.kgh')], [`${t('s.pu' + (k + 1))}: N`, q.W / 1e3, kW]] : [])) as [string, number, string][],
     [r.two ? t('p.cmlp') : t('p.cm'), r.W1 / 1e3, kW], ...(r.two ? [[t('p.cmhp'), r.W2 / 1e3, kW]] as [string, number, string][] : []), ...(r.par ? [[t('p.cmp'), r.W3 / 1e3, kW]] as [string, number, string][] : []),
     [t('s.gc1'), r.st[0].Q / 1e3, kW], [t('s.gc2'), r.st[1].Q / 1e3, kW], [t('s.gc3'), r.st[2].Q / 1e3, kW], [t('e.GC4'), r.Qair / 1e3, kW], [t('r.qloss'), r.Qloss / 1e3, kW], ...(r.two ? [[t('p.icq'), r.Qic / 1e3, kW]] as [string, number, string][] : []),
+    ...(r.msc.on ? [[t('p.msc'), r.msc.Q / 1e3, kW], [`${t('p.msc')}: ${t('p.mscm')}`, r.msc.m * 3600, t('u.kgh')], ...(r.msc.act ? [[`${t('p.msc')}: ${t('s.sh')}`, r.msc.SH, 'K']] : [])] as [string, number, string][] : []),
     [t('p.ihx1'), r.Qx / 1e3, kW], ...(r.ihx2 ? [[t('p.ihx2'), r.Qx2 / 1e3, kW]] as [string, number, string][] : []),
     [`${t('p.gcw')}, ${t('s.gc1')}`, r.st[0].mw * 3600, t('u.kgh')], [`${t('p.gcw')}, ${t('s.gc2')}`, r.st[1].mw * 3600, t('u.kgh')], [`${t('p.gcw')}, ${t('s.gc3')}`, r.st[2].mw * 3600, t('u.kgh')],
     ...(r.two && !r.ic.air ? [[`${t('p.gcw')}, ${t('s.ic')}`, r.ic.mw * 3600, t('u.kgh')]] as [string, number, string][] : []),

@@ -42,6 +42,8 @@ function gen(): Inputs {
   const allp = rnd() < 0.15;
   for (const [f, n, H, e] of [['feed', 'pn', 'pH', 'pEta'], ['feed2', 'pn2', 'pH2', 'pEta2'], ['feedMT', 'pnMT', 'pHMT', 'pEtaMT'], ['feedMT2', 'pnMT2', 'pHMT2', 'pEtaMT2']])
     if (allp || rnd() < 0.35) Object.assign(i, { [f]: 'pump', [n]: U(1, 6), [H]: U(0, 40), [e]: U(0.2, 0.9) });
+  // MT-suction subcooler (drawn last, so that the other inputs keep their random sequence)
+  i.mscMode = sw(0.35); i.mscDT = U(0.5, 12); i.mscSH = pick([0, U(0, 25)]); i.dpmh = rnd() < 0.5 ? 0 : U(0, 1); i.dpmc = rnd() < 0.5 ? 0 : U(0, 1);
   return i;
 }
 
@@ -60,7 +62,7 @@ function check(i: Inputs, r: Result): void {
   if (r.two) part('MT capacity', r.Q0MT, i.noMT ? 0 : i.Q0MT * 1e3);
   if (r.lt2) part('LT-2 capacity', r.Q0LT2, i.Q0LT2 * 1e3);
   if (r.mt2) part('MT-2 capacity', r.Q0MT2, i.Q0MT2 * 1e3);
-  const mL = r.me + r.me2 + r.mMT1 + r.mMT2 + (r.inj?.m ?? 0);
+  const mL = r.me + r.me2 + r.mMT1 + r.mMT2 + (r.inj?.m ?? 0) + r.msc.m;
   // liquid injection: converged flow, mixing at the HP suction, discharge target and the superheat limit
   if (r.two && r.inj.on) {
     if (Math.abs(r.inj.need - r.inj.m) > 1e-6 * Math.max(1, r.m)) fail('injection flow not converged', i, `${r.inj.need} vs ${r.inj.m}`);
@@ -76,7 +78,22 @@ function check(i: Inputs, r: Result): void {
   const out = r.Qgc + r.Qair + r.Qic + r.Qsc + r.Qloss, en = (r.Q0tot + r.W - out) / out;
   worst.energy = Math.max(worst.energy, Math.abs(en)); if (Math.abs(en) > 1e-9) fail('energy balance of the unit', i, String(en));
   if (r.x > 0) part('receiver', r.m * h('r'), r.mf * h('V') + mL * h('L'));
-  part('IHX-1', r.mLP * (h('1x') - h(r.sys === 's1' ? '7' : '6')), r.mLh * (h(r.x > 0 ? 'L' : 'r') - h('Lx')));
+  const Lin: PtId = r.x > 0 ? 'L' : 'r', LinX: PtId = r.msc.on ? 'k1' : Lin;
+  part('IHX-1', r.mLP * (h('1x') - h(r.sys === 's1' ? '7' : '6')), r.mLh * (h(LinX) - h('Lx')));
+  // MT-suction subcooler: its exchanger, the throttling of its cold side, the mixing at the suction it feeds
+  if (r.msc.on) {
+    part('subcooler', (r.mLh + r.inj.m + r.msc.m) * (h(Lin) - h('k1')), r.msc.act ? r.msc.m * (h('k3') - h('k2')) : 0);
+    part('subcooler duty', r.msc.Q, (r.mLh + r.inj.m + r.msc.m) * (h(Lin) - h('k1')));
+    if (r.msc.act) {
+      part('subcooler valve', h('k2'), h('k1'));
+      if (!r.two) part('main suction mixing', r.pm['1']! * h('1'), r.mLP * h('ss') + r.msc.m * h('k3'));
+      if (Math.abs(P.k3.p - (r.two ? r.pMT : r.pS)) > 1) fail('subcooler gas not at the suction pressure', i);
+      if (r.msc.dT < i.mscDT - 0.05) fail('subcooler pinch below the set one', i, String(r.msc.dT));
+      if (Math.abs(T('k1') - (r.msc.Te + i.mscDT)) > 0.02) fail('subcooler liquid not at the boiling + pinch', i, `${T('k1')} vs ${r.msc.Te + i.mscDT}`);
+      if (r.msc.SH > i.mscSH + 0.05 || (r.msc.SH < i.mscSH - 0.05 && !r.warn.includes('warn.mscsh'))) fail('subcooler superheat', i, String(r.msc.SH));
+      if (T('k3') > T(Lin) + 0.02 || T('k1') < T('k2') - 0.02) fail('temperature cross in the subcooler', i);
+    } else if (!r.warn.includes('warn.mscidle')) fail('idle subcooler without a warning', i);
+  }
   if (r.lt2) part('IHX LT-2', r.me2 * (h('b1x') - h('b6')), r.mLh * (h('Lx') - h('Ly')));
   if (r.ihx2 && r.x > 0) part('IHX-2', r.mFx * (h('Fx') - h('V')), r.m * (h(r.Qsc > 0 ? '3s' : '3') - h('3x')));
   if (r.ac.on) { part('AC exchanger, CO2', r.m * (h('r') - h('r0')), r.Qac); part('AC exchanger, water', r.ac.mw * (hWater(i.aci) - hWater(i.aco)), r.Qac); }
@@ -100,7 +117,7 @@ function check(i: Inputs, r: Result): void {
     if (Math.abs(1 / ((h(o) - h(l)) / (P[g].h - h(l))) - q.n) > 1e-6 * q.n) fail('circulation ratio ' + (k + 1), i);
   });
   // second law
-  if (r.ihx1 && r.Qx > 1 && (T('1x') > T(r.x > 0 ? 'L' : 'r') + 0.02 || T('Lx') < T(r.sys === 's1' ? '7' : '6') - 0.02)) fail('temperature cross in IHX-1', i);
+  if (r.ihx1 && r.Qx > 1 && (T('1x') > T(LinX) + 0.02 || T('Lx') < T(r.sys === 's1' ? '7' : '6') - 0.02)) fail('temperature cross in IHX-1', i);
   if (r.lt2 && r.Qx3 > 1 && (T('b1x') > T('Lx') + 0.02 || T('Ly') < T('b6') - 0.02)) fail('temperature cross in IHX LT-2', i);
   if (r.ihx2 && r.Qx2 > 1 && r.x > 0 && (T('Fx') > T(r.Qsc > 0 ? '3s' : '3') + 0.02 || T('3x') < T(r.par ? 'V' : 'F') - 0.02)) fail('temperature cross in IHX-2', i);
   r.st.forEach((S, k) => { if (S.on && !S.last && S.dT < [i.d1, i.d2, i.d3][k] - 0.05) fail('approach of GC-' + (k + 1) + ' below the set one', i, String(S.dT)); if (S.on && S.dT < -0.01) fail('temperature cross in GC-' + (k + 1), i, String(S.dT)); });
@@ -121,19 +138,22 @@ function check(i: Inputs, r: Result): void {
   }
   const liq = rows.find(q => q.key === 'liq');
   if (liq) part('receiver liquid line carries all the liquid (without a receiver: the liquid through the IHXs)', liq.m, r.nr ? r.mLh : mL);
+  const scv = rows.find(q => q.key === 'msv');
+  if (r.msc.act && !(scv && near(scv.m, r.msc.m))) fail('subcooler gas line missing or with a wrong flow', i);
   for (const mat of ['steel', 'ss'] as const) for (const q of pipeRows(r, { ...JSON.parse(JSON.stringify(PIPE_DEFAULT)), mat, ps: { lt: 60, mt: 90, rec: 120, hp: 140 } })) if (![q.v, q.dp, q.di].every(isFinite)) fail(`pipe row (${mat}) is not a number: ${q.key}`, i);
 }
 
-const N = 9000; let ok = 0, nnr = 0; const by: Record<string, number> = {};
+const N = 9000; let ok = 0, nnr = 0, nsc = 0, nsci = 0; const by: Record<string, number> = {};
 for (let n = 0; n < N; n++) {
   const i = gen();
   let r: Result;
   try { r = solve(i); } catch (e) { fail('exception in solve', i, String(e)); continue; }
   if (!r.ok) continue;
-  ok++; by[i.sys] = (by[i.sys] ?? 0) + 1; if (r.nr) nnr++;
+  ok++; by[i.sys] = (by[i.sys] ?? 0) + 1; if (r.nr) nnr++; if (r.msc.act) nsc++; else if (r.msc.on) nsci++;
+  if (r.msc.on && r.pu.some(q => q)) fail('MT-suction subcooler with a pumped line', i);
   try { check(i, r); } catch (e) { fail('exception in the checks', i, String(e)); }
 }
-console.log(`no receiver: ${nnr} points`);
+console.log(`no receiver: ${nnr} points; MT-suction subcooler working in ${nsc} points, idle in ${nsci}`);
 console.log(`invariants: ${ok} operating points solved of ${N} random inputs (${Object.entries(by).map(([k, v]) => `${k} ${v}`).join(', ')})`);
 console.log(`worst: energy balance of the unit ${worst.energy.toExponential(1)}, balances of the parts ${worst.parts.toExponential(1)}, exergy balance ${worst.exergy.toExponential(1)}`);
 const keys = Object.keys(bad);

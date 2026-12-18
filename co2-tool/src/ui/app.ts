@@ -1,5 +1,5 @@
 // Application shell: splash screen, menu bar, input rail, KPI strip and tabs. Recalculates on every input change.
-import { DEFAULTS, hasMT2, INJ_SH_MIN, PREC_DEF, PREC_AC, pmap, optBoth, recLimits, recSweep, type RecRow, type PMap, type OptBy, P_MIN, P_MAX, optLimited, pgcLim, TE2_MIN, noReceiver, solve, optimum, sweep, type Inputs, type Result, type SweepRow, type PtId, type SysType } from '../core/cycle';
+import { DEFAULTS, hasMT2, INJ_SH_MIN, PREC_DEF, PREC_AC, pmap, optBoth, recLimits, recSweep, type RecRow, type PMap, type OptBy, P_MIN, P_MAX, optLimited, pgcLim, TE2_MIN, noReceiver, mscAvail, solve, optimum, sweep, type Inputs, type Result, type SweepRow, type PtId, type SysType } from '../core/cycle';
 import { pipeTab, pipeNotes, pipeRows, pipeTable, cbTab, cbRows, cbTable, SEC_ORDER, PIPE_DEFAULT, P_ATM, CB_DEFAULT, type PipeState } from './pipes';
 import { BG, SAT, CRIT, Tph, sph } from '../core/props';
 import { t, num, setLang, getLang, setMainMT, setNoMT, type Lang } from './i18n';
@@ -92,6 +92,10 @@ const GROUPS: Group[] = [
   { g: 'g.gc', chk: 'gc4', items: [{ k: 'T3', label: 'f.T3', min: -10, max: 50, step: 0.5, unit: '°C', dec: 1 },
     { k: 'scMin', label: 'f.scMin', min: 0, max: 10, step: 0.5, unit: 'K', dec: 1 }], readout: 'gc' },
   { g: 'g.sc', chk: 'scMode', items: [{ k: 'Tsc', label: 'f.Tsc', min: -20, max: 50, step: 0.5, unit: '°C', dec: 1 }, { k: 'dpsc', label: 'f.dpsc', min: 0, max: 5, step: 0.05, unit: 'u.bar', dec: 2 }], readout: 'sc' },
+  // liquid subcooler on the MT suction: two-stage plants and single-stage MT plants with a receiver
+  { g: 'g.msc', when: i => mscAvail(i), chk: 'mscMode', items: [{ k: 'mscDT', label: 'f.mscDT', min: 0.5, max: 30, step: 0.5, unit: 'K', dec: 1 },
+    { k: 'mscSH', label: 'f.mscSH', min: 0, max: 40, step: 0.5, unit: 'K', dec: 1 }, { k: 'dpmh', label: 'f.dpmh', min: 0, max: 5, step: 0.05, unit: 'u.bar', dec: 2 },
+    { k: 'dpmc', label: 'f.dpmc', min: 0, max: 5, step: 0.05, unit: 'u.bar', dec: 2 }], readout: 'msc' },
   { g: 'g.ihx', chk: 'ihxMode', items: [{ k: 'eps', label: 'f.eps', min: 0, max: 1, step: 0.01, unit: '', dec: 2 }], readout: 'ihx' },
   { g: 'g.ihx3', when: i => i.lt2Mode === 'on', chk: 'ihx3Mode', items: [{ k: 'eps3', label: 'f.eps', min: 0, max: 1, step: 0.01, unit: '', dec: 2 }], readout: 'ihx3' },
   { g: 'g.ihx2', when: hasIhx2, chk: 'ihx2Mode', items: [{ k: 'eps2', label: 'f.eps', min: 0, max: 1, step: 0.01, unit: '', dec: 2 }], readout: 'ihx2' },
@@ -498,7 +502,7 @@ function tabPts(r: Result): string {
     + (r.par ? kv(t('p.cmp'), `PR ${num(r.PR3, 2)} · η ${num(r.eta3, 3)} · ${kw(r.W3)}`) + kv(t('p.volp'), m3(r.VactP)) : '')
     + (r.mt2 ? kv(t('p.cm5'), `PR ${num(r.PR5, 2)} · η ${num(st.inp.eta5, 3)} · ${kw(r.W5)}`) + kv(t('p.vol5'), m3(r.VactMT2)) : '')
     + (r.lt2 ? kv(t('p.cm4'), `PR ${num(r.PR4, 2)} · η ${num(st.inp.eta4, 3)} · ${kw(r.W4)}`) + kv(t('p.vol4'), m3(r.VactLT2)) : '')
-    + kv(t('p.ihx1'), kw(r.Qx)) + (r.lt2 ? kv(t('s.ihx3'), kw(r.Qx3)) : '') + (r.ihx2 ? kv(t('p.ihx2'), kw(r.Qx2)) : '') + (r.Qsc > 0 ? kv(t('e.SC'), kw(r.Qsc)) : '');
+    + (r.msc.on ? kv(t('p.msc'), r.msc.act ? `${kw(r.msc.Q)} · ${kg(r.msc.m)}` : t('r.off')) : '') + kv(t('p.ihx1'), kw(r.Qx)) + (r.lt2 ? kv(t('s.ihx3'), kw(r.Qx3)) : '') + (r.ihx2 ? kv(t('p.ihx2'), kw(r.Qx2)) : '') + (r.Qsc > 0 ? kv(t('e.SC'), kw(r.Qsc)) : '');
   return `<div class="tw"><table class="pts"><thead><tr><th>${t('p.point')}</th><th>p, ${t('u.bar')}</th><th>T, °C</th><th>h, ${getLang() === 'uk' ? 'кДж/кг' : 'kJ/kg'}</th><th>s, ${getLang() === 'uk' ? 'кДж/(кг·К)' : 'kJ/(kg·K)'}</th><th>${t('p.state')}</th></tr></thead><tbody>${rows}</tbody></table></div>` +
     `<div class="two"><div><h3>${t('p.flows')}</h3><table class="kvt"><tbody>${flows}</tbody></table></div><div><h3>${t('p.comp')}</h3><table class="kvt"><tbody>${main}</tbody></table></div></div>`;
 }
@@ -523,6 +527,7 @@ function offFields(i: Inputs): Set<string> {
   if (!man(i)) ['eta', 'eta2', 'eta3', 'eta4', 'eta5'].forEach(k => off.add(k));
   if (i.ihx3Mode === 'off') off.add('eps3');
   if (i.scMode !== 'on') ['Tsc', 'dpsc'].forEach(k => off.add(k));
+  if (i.mscMode !== 'on' || !mscAvail(i)) ['mscDT', 'mscSH', 'dpmh', 'dpmc'].forEach(k => off.add(k));
   if (i.ihx2Mode === 'off') ['eps2', 'dpx2h', 'dpx2c'].forEach(k => off.add(k));
   if (i.injMode !== 'on') ['injT2', 'injSH'].forEach(k => off.add(k));
   return off;
@@ -693,6 +698,7 @@ function update(heavy?: { opt: Opt; sweep: SweepRow[] | null; rec?: RecOpt; recR
   set('ro-lt2', ok && r.lt2 ? `p ${num(r.pt.b6.p / 1e5, 2)} ${t('u.bar')} · G ${num(r.me2 * 3600, 1)} ${t('u.kgh')} · N ${num(r.W4 / 1e3, 2)} ${t('u.kW')} · PR ${num(r.PR4, 2)}` + pumpRo(1) : ok ? t('r.off') : '');
   set('ro-mt2', ok && r.mt2 ? `p ${num(r.pMT2 / 1e5, 2)} ${t('u.bar')} · G ${num(r.mMT2 * 3600, 1)} ${t('u.kgh')}` + pumpRo(3) : ok && isTwo(i) ? t('r.off') : '');
   set('ro-ihx3', ok && r.lt2 ? (i.ihx3Mode === 'off' ? t('r.off') : `Q ${num(r.Qx3 / 1e3, 2)} ${t('u.kW')} · ${t('r.liq')} ${num(r.pt.Lx.T, 1)} → ${num(r.pt.Ly.T, 1)} °C · ${t('r.suc')} ${num(r.pt.b1x.T, 1)} °C`) : '');
+  set('ro-msc', ok && r.msc.on ? (r.msc.act ? `Q ${num(r.msc.Q / 1e3, 2)} ${t('u.kW')} · ${t('r.liq')} ${num(r.pt[r.x > 0 ? 'L' : 'r'].T, 1)} → ${num(r.pt.k1.T, 1)} °C · ${t('r.boil')} ${num(r.msc.Te, 1)} °C · ${t('s.sh')} ${num(r.msc.SH, 1)} K · ${num(r.msc.m * 3600, 1)} ${t('u.kgh')}` : t('r.mscidle')) : ok ? t('r.off') : '');
   set('ro-sc', ok && i.scMode === 'on' ? `Q ${num(r.Qsc / 1e3, 2)} ${t('u.kW')} · ${num(i.T3, 1)} → ${num(i.Tsc, 1)} °C` : ok ? t('r.off') : '');
   set('ro-mt', ok && r.two ? (r.noMT ? '' : `p ${num(r.pMT1 / 1e5, 2)} ${t('u.bar')} · G ${num(r.mMT1 * 3600, 1)} ${t('u.kgh')} · `) + `${t('r.hpsuc')} ${num(r.pMT / 1e5, 2)} · ${t('r.pmid')} ${num(r.pmid / 1e5, 2)} ${t('u.bar')}` + pumpRo(2) : '');
   set('ro-inj', ok && r.two ? (r.inj.on ? (r.inj.m > 0 ? `${num(r.inj.m * 3600, 1)} ${t('u.kgh')} · ${t('r.t2')} ${num(r.inj.T2a, 1)} → ${num(r.inj.T2, 1)} °C · ${t('r.shhp')} ${num(r.inj.sha, 1)} → ${num(r.inj.sh, 1)} K` : `${t('r.noinj')} · ${t('r.t2')} ${num(r.inj.T2, 1)} °C`) + (r.inj.lim ? ` · ${t('r.injlim')}` : '') : t('r.off')) : '');
