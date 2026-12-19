@@ -3,7 +3,7 @@
 // under the current conditions. The schemes chosen run one after another: the single-stage cycle and the chains with
 // one fluid in every machine, the cascade with a pair of fluids (see the cascade stages below). Ranking by COP over
 // all schemes; a candidate whose evaporating pressure is below the given minimum (vacuum) is shown but not ranked.
-import { clearFluids, solve, casTable, casCOP, type CasPt, type CycleType, type Inputs } from './cycle';
+import { clearFluids, solve, casTable, casCOP, CAS_NT, CAS_SKIP, type CasPt, type CycleType, type Inputs } from './cycle';
 import { FLUIDS, CLASSES, flamRank, specName, specSafety, timeLimit, timeLimitHit, type FluidSpec, type SafetyClass } from './fluid';
 import { cpHealthy, reloadCP } from './cp';
 
@@ -17,9 +17,12 @@ export const SEL_CYCS: CycleType[] = ['single', 'chainE', 'chainEC', 'chainC', '
 /** the schemes of a search in their order */
 export const selCycs = (o: SelOpts): CycleType[] => { const c = SEL_CYCS.filter(x => (o.cycs ?? ['single']).includes(x)); return c.length ? c : ['single']; };
 /** the stage of a job: b binary (or pure), t ternary grid, r its refinement, e exact pass; cascade: TL / TH tables of
- *  the low / high circuit, tL / tH tables of ternary mixtures, c cascades of the leading pairs, e their exact runs */
-export type SelSt = 'b' | 't' | 'r' | 'e' | 'TL' | 'TH' | 'tL' | 'tH' | 'c';
-const isTabSt = (x?: string) => x === 'TL' || x === 'TH' || x === 'tL' || x === 'tH';
+ *  the low / high circuit (the high one on the points CAS_FIRST of the grid), RH the other points of the high tables
+ *  that can reach the leading pairs, tL / tH / rH the same for ternary mixtures, c cascades of the leading pairs,
+ *  e their exact runs */
+export type SelSt = 'b' | 't' | 'r' | 'e' | 'TL' | 'TH' | 'RH' | 'tL' | 'tH' | 'rH' | 'c';
+/** a job whose result is a table of one circuit */
+export const isTabSt = (x?: string) => x === 'TL' || x === 'TH' || x === 'RH' || x === 'tL' || x === 'tH' || x === 'rH';
 export interface SelRow {
   spec: FluidSpec; name: string; ok: boolean; err?: string; pass: boolean; why?: string;
   COP: number; etaEx: number; pc: number; pe: number; T2: number; vs: number; eco: boolean; limited: boolean;
@@ -131,7 +134,17 @@ function plainList(o: SelOpts, cyc: CycleType, rows: SelRow[]): { list: SelSpec[
 // The CAS_TOP pairs of the best estimates (and those within CAS_TOL of the last of them, at most CAS_MAX) run as full
 // cascades on the pressure grid with isobars rounded to 1 kPa, the CAS_EX best of these exact. Ternary mixtures: the
 // np partners of the main component that give each circuit its best pairs, their triples on the 10 % grid as tables.
-export const CAS_TOP = 30, CAS_TOL = 0.005, CAS_MAX = 60, CAS_EX = 10;
+// The table of a high circuit is most of the work (a mixture about 1 s), so it is made in two passes: all candidates
+// on the points CAS_FIRST of the grid, then the points left (stage RH, ternary rH) only for the candidates whose best
+// pair on the first points comes within CAS_REF of the last leading pair (CAS_REF_EDGE where the table ends between
+// two of the first points), and for those without any point whose
+// failures differ along the grid (a window between two failing points is possible). The estimate of a pair varies
+// smoothly along the grid, so the points left cannot lift another candidate over that margin; the leading pairs are
+// the same as with whole tables for all (R290 binary mixtures, water 100 → 150 °C: 48 of 48 in the same order).
+export const CAS_TOP = 30, CAS_TOL = 0.005, CAS_MAX = 60, CAS_EX = 10, CAS_REF = 0.03, CAS_REF_EDGE = 0.08;
+/** the points of the grid in the first pass of a high-circuit table */
+export const CAS_FIRST = Array.from({ length: CAS_NT }, (_, k) => k).filter(k => k % 3 === 0 || k === CAS_NT - 1);
+const CAS_REST = Array.from({ length: CAS_NT }, (_, k) => k).filter(k => !CAS_FIRST.includes(k));
 const tabOk = (r: SelRow) => !!r.tab && r.tab.some(x => typeof x !== 'string');
 /** the estimate of a pair from the tables: the best COP over the grid, both evaporating pressures at least peMin */
 function pairCOP(L: SelRow, H: SelRow, peMin: number): number {
@@ -145,33 +158,78 @@ function pairCOP(L: SelRow, H: SelRow, peMin: number): number {
   }
   return best;
 }
-const tabsOf = (rows: SelRow[], c: 'L' | 'H') => rows.filter(r => (r.st === 'T' + c || r.st === 't' + c) && tabOk(r));
-function casPairs(o: SelOpts, rows: SelRow[]): { L: SelRow; H: SelRow; c: number }[] {
-  const Ls = tabsOf(rows, 'L'), Hs = tabsOf(rows, 'H'), all: { L: SelRow; H: SelRow; c: number; k: string }[] = [];
+/** the tables of one circuit, a high one with the points of its second pass (when it had one) */
+function tabsOf(rows: SelRow[], c: 'L' | 'H'): SelRow[] {
+  const first = rows.filter(r => r.st === 'T' + c || r.st === 't' + c);
+  if (c === 'L') return first.filter(tabOk);
+  const rest = new Map(rows.filter(r => r.st === 'RH' || r.st === 'rH').map(r => [key(r.spec), r]));
+  return first.map(r => {
+    const q = rest.get(key(r.spec));
+    return q?.tab?.length ? { ...r, tab: (r.tab ?? []).map((x, k) => (x === CAS_SKIP ? q.tab![k] ?? x : x)) } : r;
+  }).filter(tabOk);
+}
+type Pair = { L: SelRow; H: SelRow; c: number; k: string };
+function allPairs(o: SelOpts, Ls: SelRow[], Hs: SelRow[]): Pair[] {
+  const all: Pair[] = [];
   for (const L of Ls) for (const H of Hs) { const c = pairCOP(L, H, o.peMin); if (c > 0) all.push({ L, H, c, k: key(L.spec) + '>' + key(H.spec) }); }
-  all.sort((a, b) => b.c - a.c || a.k.localeCompare(b.k));
+  return all.sort((a, b) => b.c - a.c || a.k.localeCompare(b.k));
+}
+function casPairs(o: SelOpts, rows: SelRow[]): Pair[] {
+  const all = allPairs(o, tabsOf(rows, 'L'), tabsOf(rows, 'H'));
   if (!all.length) return [];
   const lim = all[Math.min(CAS_TOP, all.length) - 1].c * (1 - CAS_TOL);
   return all.filter((p, k) => k < CAS_MAX && (k < CAS_TOP || p.c >= lim));
 }
 /** partners of the main component in one circuit: by the best pair its binary mixtures give */
-function casPartners(o: SelOpts, rows: SelRow[], c: 'L' | 'H'): string[] {
+function partnerBest(o: SelOpts, rows: SelRow[], c: 'L' | 'H'): [string, number][] {
   const other = tabsOf(rows, c === 'L' ? 'H' : 'L'), best = new Map<string, number>();
   for (const r of tabsOf(rows, c)) {
     if (r.spec.ids.length !== 2 || r.spec.ids[0] !== o.main) continue;
     let m = -1; for (const q of other) m = Math.max(m, c === 'L' ? pairCOP(r, q, o.peMin) : pairCOP(q, r, o.peMin));
     if (m > 0) best.set(r.spec.ids[1], Math.max(best.get(r.spec.ids[1]) ?? -1, m));
   }
-  return [...best.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, npOf(o)).map(e => e[0]);
+  return [...best.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, npOf(o));
+}
+const casPartners = (o: SelOpts, rows: SelRow[], c: 'L' | 'H'): string[] => partnerBest(o, rows, c).map(e => e[0]);
+/** the high-circuit tables of the stage `st` that need the points left of their grid: `rows` hold the tables so far
+ *  (those of `st` on their first points). In the order of the candidates, so the list does not depend on the order
+ *  the rows came in. */
+function casRefine(o: SelOpts, rows: SelRow[], st: 'TH' | 'tH'): SelSpec[] {
+  if (!CAS_REST.length) return [];
+  const all = allPairs(o, tabsOf(rows, 'L'), tabsOf(rows, 'H'));
+  // the bar: the last leading pair; with ternary mixtures to come, also the last partner of the high circuit
+  let bar = all.length ? all[Math.min(CAS_TOP, all.length) - 1].c : Infinity;
+  if (st === 'TH' && tern(o)) { const pb = partnerBest(o, rows, 'H'); if (pb.length) bar = Math.min(bar, pb[Math.min(npOf(o), pb.length) - 1][1]); }
+  const best = new Map<string, number>();
+  for (const p of all) { const k = key(p.H.spec); if (!best.has(k)) best.set(k, p.c); }
+  return rows.filter(r => r.st === st).filter(r => {
+    const t = r.tab ?? [];
+    if (!t.includes(CAS_SKIP)) return false;
+    const b = best.get(key(r.spec));
+    // a table that fails on some of its first points ends between two of them: the points left may reach further
+    // along the grid, so its margin is wider
+    if (b !== undefined) return b >= bar * (1 - (t.some(x => typeof x === 'string' && x !== CAS_SKIP) ? CAS_REF_EDGE : CAS_REF));
+    // no pair on the first points: a candidate with a point of its own stays out by its pressure or its partners;
+    // one without any point may have a window between two different failures
+    if (tabOk(r)) return false;
+    return new Set(t.filter(x => x !== CAS_SKIP)).size > 1;
+  }).map((r): SelSpec => ({ ids: r.spec.ids, w: r.spec.w, cyc: 'cascade', st: st === 'TH' ? 'RH' : 'rH' }));
 }
 function casList(o: SelOpts, rows: SelRow[]): { list: SelSpec[]; done: boolean } {
   const base = candidates(o);
   let list = [...base.map(mk('cascade', 'TL')), ...base.map(mk('cascade', 'TH'))];
   if (ofSt(rows, 'TL', 'TH').length < list.length) return { list, done: false };
+  const r1 = casRefine(o, ofSt(rows, 'TL', 'TH'), 'TH');
+  list = list.concat(r1);
+  if (ofSt(rows, 'RH').length < r1.length) return { list, done: false };
   if (tern(o)) {
-    const g = [...ternGrid(o, casPartners(o, rows, 'L')).map(mk('cascade', 'tL')), ...ternGrid(o, casPartners(o, rows, 'H')).map(mk('cascade', 'tH'))];
+    const bin = ofSt(rows, 'TL', 'TH', 'RH');
+    const g = [...ternGrid(o, casPartners(o, bin, 'L')).map(mk('cascade', 'tL')), ...ternGrid(o, casPartners(o, bin, 'H')).map(mk('cascade', 'tH'))];
     list = list.concat(g);
     if (ofSt(rows, 'tL', 'tH').length < g.length) return { list, done: false };
+    const r2 = casRefine(o, ofSt(rows, 'TL', 'TH', 'RH', 'tL', 'tH'), 'tH');
+    list = list.concat(r2);
+    if (ofSt(rows, 'rH').length < r2.length) return { list, done: false };
   }
   const pr = casPairs(o, rows).map((p): SelSpec => ({ ids: p.H.spec.ids, w: p.H.spec.w, L: p.L.spec, cyc: 'cascade', st: 'c' }));
   list = list.concat(pr);
@@ -194,7 +252,7 @@ export function selList(o: SelOpts, rows: SelRow[]): SelSpec[] {
 /** the expected number of jobs before the stages have shown their lists */
 export function selCount(o: SelOpts): number {
   const n = candidates(o).length, p = npOf(o), nt = tern(o) ? p * (p - 1) / 2 * 36 : 0;
-  return selCycs(o).reduce((s, c) => s + (c === 'cascade' ? 2 * n + 2 * nt + CAS_TOP + CAS_EX : n + (tern(o) ? nt + 8 : 0) + (o.mix ? EXACT_TOP : 0)), 0);
+  return selCycs(o).reduce((s, c) => s + (c === 'cascade' ? 2 * n + Math.ceil(n / 5) + 2 * nt + Math.ceil(nt / 5) + CAS_TOP + CAS_EX : n + (tern(o) ? nt + 8 : 0) + (o.mix ? EXACT_TOP : 0)), 0);
 }
 /** what each stage of one scheme with one fluid holds so far */
 export function selStages(o: SelOpts, rows0: SelRow[], cyc: CycleType = 'single'): SelStages {
@@ -235,10 +293,11 @@ export function evalCandidate(inp: Inputs, j: SelSpec, peMin: number): SelRow {
   const b = rowBase(j), spec = b.spec, cyc = b.cyc!, t0 = Date.now();
   if (isTabSt(b.st)) {
     // a table of one circuit of a cascade: its result is the table (its best COP for the stage display)
-    const tab = casTable({ ...inp, pRound: 0, pMode: 'opt', cmpMode: 'eta' }, b.st!.endsWith('L') ? 'L' : 'H', spec, limOf(j));
+    const H = b.st!.endsWith('H'), only = b.st === 'RH' || b.st === 'rH' ? CAS_REST : H ? CAS_FIRST : undefined;
+    const tab = casTable({ ...inp, pRound: 0, pMode: 'opt', cmpMode: 'eta' }, H ? 'H' : 'L', spec, limOf(j), only);
     if (tab.some(x => x === 'sel.slowmix')) clearFluids();
     const ok = tab.filter((x): x is CasPt => typeof x !== 'string');
-    return { ...b, ok: ok.length > 0, pass: ok.length > 0, err: ok.length ? undefined : (tab[0] as string) ?? 'err.casL', COP: ok.length ? Math.max(...ok.map(x => x.COP)) : NaN,
+    return { ...b, ok: ok.length > 0, pass: ok.length > 0, err: ok.length ? undefined : tab.find(x => x !== CAS_SKIP) as string ?? 'err.casL', COP: ok.length ? Math.max(...ok.map(x => x.COP)) : NaN,
       etaEx: NaN, pc: NaN, pe: NaN, T2: NaN, vs: NaN, eco: false, limited: false, tab, ms: Date.now() - t0 };
   }
   const bad = (err: string): SelRow => ({ ...failRow(j, err), ms: Date.now() - t0 });

@@ -1,7 +1,7 @@
 // refrigerant search over several schemes: the cascade tables against full cascades, the stages of a small search
 import { loadCP } from './node_cp';
-import { DEFAULTS, solve, casTable, casGrid, casCOP, fluidOf, type CasPt, type Inputs } from '../src/core/cycle';
-import { evalSafe, rank, selList, SEL_DEFAULT, type SelRow } from '../src/core/select';
+import { DEFAULTS, solve, casTable, casGrid, casCOP, fluidOf, CAS_SKIP, type CasPt, type Inputs } from '../src/core/cycle';
+import { evalSafe, rank, selList, SEL_DEFAULT, CAS_FIRST, type SelRow } from '../src/core/select';
 await loadCP();
 let bad = 0;
 const ok = (c: boolean, m: string) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) bad++; };
@@ -29,6 +29,20 @@ const base = { ...DEFAULTS, Twi: 100, Two: 150 } as Inputs;
   ok(s.ok && Math.abs(s.COP - c0.COP) < 1e-6, `taken cascade calculates the same COP: ${s.COP.toFixed(4)}`);
   const s1 = by('single')[0], r1 = solve({ ...DEFAULTS, fluid: s1.spec }).r;
   ok(Math.abs(r1.COP - s1.COP) < 1e-6, `best single ${s1.name} the same as its calculation`);
+  // the high-circuit tables in two passes: the first on CAS_FIRST, the points left only for the candidates near the
+  // leading pairs; the pairs are those of whole tables for every candidate
+  const cas = rows.filter(r => r.cyc === 'cascade'), TH = cas.filter(r => r.st === 'TH'), RH = cas.filter(r => r.st === 'RH'), id = (r: SelRow) => r.spec.ids.join('/');
+  ok(TH.length > 3 && TH.every(r => r.tab!.every((x, k) => (x === CAS_SKIP) === !CAS_FIRST.includes(k))), `first pass of ${TH.length} high-circuit tables on the points ${CAS_FIRST.join(', ')}`);
+  ok(RH.length > 0 && RH.length <= TH.length && RH.every(r => r.tab!.every((x, k) => (x === CAS_SKIP) === CAS_FIRST.includes(k))), `second pass for ${RH.length} of them, on the points left`);
+  const pairs = cas.filter(r => r.st === 'c'), need = new Set(pairs.map(id)), has = new Set(RH.map(id));
+  ok([...need].every(x => has.has(x)), `every high fluid of the ${pairs.length} leading pairs has its whole table`);
+  const inp = { ...DEFAULTS, pRound: 0, pMode: 'opt', cmpMode: 'eta' } as Inputs;
+  const whole = cas.filter(r => r.st === 'TL' || r.st === 'TH').map(r => (r.st === 'TH' ? { ...r, tab: casTable(inp, 'H', r.spec) } : r));
+  const q = RH[0], w = whole.find(r => r.st === 'TH' && id(r) === id(q))!.tab!;
+  ok(q.tab!.every((x, k) => x === CAS_SKIP || (typeof x === 'string' ? x === w[k] : typeof w[k] !== 'string' && Math.abs(x.COP - (w[k] as CasPt).COP) < 1e-9)), `second pass of ${q.name}: the points of the whole table`);
+  const pk = (j: { ids: string[]; L?: { ids: string[] } }) => (j.L?.ids ?? []).join('/') + '>' + j.ids.join('/');
+  const ref = selList({ ...o, cycs: ['cascade'] }, whole).filter(j => j.st === 'c').map(pk), got = selList({ ...o, cycs: ['cascade'] }, cas.filter(r => r.tab)).filter(j => j.st === 'c').map(pk);
+  ok(ref.length > 0 && ref.join() === got.join(), `leading pairs as with whole tables for all: ${got.length} pairs, the same order`);
 }
 console.log(bad ? `${bad} FAILED` : 'all ok');
 if (bad) process.exit(1);

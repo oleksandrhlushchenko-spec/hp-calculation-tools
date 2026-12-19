@@ -229,6 +229,8 @@ function polish<T extends { COP: number; T2: number }>(fn: (p: number) => T, p0:
     return o.best.COP >= best0.COP - 1e-9 ? { p: o.p, best: o.best } : { p: p0, best: best0 };
   } catch (e) { if (e instanceof NeedBatch) throw e; noteErr(e); return { p: p0, best: best0 }; }
 }
+/** the search of the evaporating pressure on the grid by secant steps (switch for comparisons) */
+export const evapOpt = { secant: true };
 function evapSolve(f: Fluid, h4: number, src: (x: number) => number, out: EvOut, dT: number, full: boolean, hint?: number, Tfix?: number): Evap {
   const Thot = src(1), Tcold = src(0), SH = shOf(out);
   const cap = full ? undefined : Thot + 10;
@@ -290,6 +292,48 @@ function evapSolve(f: Fluid, h4: number, src: (x: number) => number, out: EvOut,
     // reused by the following evaluations, so an evaluation of an optimizer step costs almost no new isobar
     const kOf = (p: number) => Math.log(p) / GRID, pk = (k: number) => Math.exp(k * GRID);
     const kLo = Math.ceil(kOf(pLo)), kHi = Math.floor(kOf(pHi));
+    if (kLo <= kHi && evapOpt.secant) {
+      // the same answer (the largest pressure of the grid that keeps the approach) with fewer trial pressures: every
+      // trial far from the others costs two new node isobars. The approach falls almost linearly with ln p (by the
+      // slope of the dew temperature), so the search starts at the hint (without one: at the dew pressure of the cold
+      // end of the source less the approach, the answer of a pure fluid) and steps by the secant of what it has found.
+      // A pressure without an answer (penalty value) says nothing about the approach when it stands alone: CoolProp
+      // fails on the dew point of some mixtures at scattered pressures, and a bisection that takes such a pressure for
+      // a broken approach ends far below the answer. The nearest pressure with an answer stands in for it.
+      const gC = new Map<number, number>(), raw = (k: number) => { let v = gC.get(k); if (v === undefined) { v = test(pk(k)); gC.set(k, v); } return v; };
+      const HOLE = -999;
+      /** the trial at k, or at the nearest pressure with an answer inside (a, b), below k first; null: none within 3 steps */
+      const g = (k: number, a: number, b: number): [number, number] | null => {
+        for (let j = 0; j <= 3; j++) for (const q of j ? [k - j, k + j] : [k]) { if (q <= a || q >= b) continue; const v = raw(q); if (v > HOLE) return [q, v]; }
+        return null;
+      };
+      const Tc0 = Math.max(f.Tlo + 3, Tcold - dT - 60), sl = Tcold - dT > Tc0 + 1 ? (Tcold - dT - Tc0) / Math.log(f.pDew(Tcold - dT) / pLo) * GRID : NaN;
+      const p0 = hint && hint > pLo && hint < pHi ? hint : f.pDew(Tcold - dT);
+      let k = Number.isFinite(p0) ? Math.min(kHi, Math.max(kLo, Math.floor(kOf(p0)))) : (kLo + kHi) >> 1;
+      let lo = NaN, hi = NaN, gl = NaN, gh = NaN, d = 1;
+      for (let it = 0; it < 80; it++) {
+        const r = g(k, kLo - 1, kHi + 1), v = r ? r[1] : -1e3, q = r ? r[0] : k;
+        if (v >= 0) { if (!(q <= lo)) { lo = q; gl = v; } } else if (!(q >= hi)) { hi = q; gh = v; }
+        if (!Number.isNaN(lo) && !Number.isNaN(hi)) break;
+        if (v >= 0 && Math.max(k, q) >= kHi) return finish(pk(lo));
+        if (v < 0 && Math.min(k, q) <= kLo) return finish(pLo);
+        // the next trial: past the root estimated from the slope; a penalty value or no slope: doubling steps
+        const st = Number.isFinite(sl) && sl > 0 && v > -100 ? Math.ceil(Math.abs(v) / sl * 1.15) + 1 : (d *= 2);
+        k = v >= 0 ? Math.min(kHi, Math.max(k, q) + Math.max(1, st)) : Math.max(kLo, Math.min(k, q) - Math.max(1, st));
+      }
+      if (Number.isNaN(lo)) return finish(pLo);
+      if (Number.isNaN(hi)) return finish(pk(lo));
+      for (let side = 0; hi - lo > 1;) {
+        // the secant of the two ends, a step inside them; the midpoint when an end is a penalty or the secant has
+        // kept one end twice
+        let m = (lo + hi) >> 1;
+        if (gh > -100 && gl < 100 && Math.abs(side) < 2) m = Math.min(hi - 1, Math.max(lo + 1, Math.round(lo + (hi - lo) * gl / (gl - gh))));
+        const r = g(m, lo, hi);
+        if (!r) { hi = m; gh = -1e3; side = 0; continue; }
+        if (r[1] >= 0) { lo = r[0]; gl = r[1]; side = side > 0 ? side + 1 : 1; } else { hi = r[0]; gh = r[1]; side = side < 0 ? side - 1 : -1; }
+      }
+      return finish(pk(lo));
+    }
     if (kLo <= kHi) {
       const okC = new Map<number, boolean>(), ok = (k: number) => { let v = okC.get(k); if (v === undefined) { v = test(pk(k)) >= 0; okC.set(k, v); } return v; };
       // bracket [lo ok, hi not ok], grown from the hint. The ends are tested only when the bracket reaches them: they
@@ -776,6 +820,8 @@ function machine(i: Inputs, o: MOpts, b: Bounds, pFixed: number | null, around?:
 // The COP of a pair at Tc follows from the two: per unit of heat W = 1/COP_H + (1 − 1/COP_H)/COP_L (COP_L: heat
 // rejected by the low circuit over its work). The tables only pick the pairs; the full cascade is calculated for them.
 export const CAS_NT = 10;
+/** a point of a table that was left to another pass of the search (see CAS_FIRST) */
+export const CAS_SKIP = 'sel.skip';
 /** the grid of cascade temperatures, K: from the source inlet + ΔTe + 5 K to the sink inlet − ΔT − 5 K */
 export function casGrid(i: Inputs): number[] {
   const lo = (i.srcM === 'air' ? i.Tsi : i.Tsi) + i.dTe + 5, hi = (i.sinkM === 'steam' ? i.Tf : i.Twi) - i.dTc - 5;
@@ -820,14 +866,17 @@ function casHighAt(i: Inputs, f: Fluid, b0: Bounds, Tc: number): CasPt {
   const d1 = m.pts['1'].d;
   return { COP: m.COP, pe: m.pe, pc: m.pc, T2: m.T2, vs: d1 > 0 ? 1 / d1 / m.Qh : NaN };
 }
-/** one circuit of a candidate fluid over the whole grid: each point its states or the code of its failure */
-export function casTable(i: Inputs, circ: 'L' | 'H', spec: FluidSpec, lim = Infinity): (CasPt | string)[] {
+/** one circuit of a candidate fluid over the whole grid: each point its states or the code of its failure;
+ *  only: the points of the grid to calculate (the others CAS_SKIP) */
+export function casTable(i: Inputs, circ: 'L' | 'H', spec: FluidSpec, lim = Infinity, only?: number[]): (CasPt | string)[] {
   setIsoRound(i.pRound ?? 0);
   const T = casGrid(i);
   let f: Fluid;
-  try { f = fluidOf(spec); } catch (e) { return T.map(() => e instanceof Fail ? e.code : 'err.fluid'); }
+  const skip = (k: number) => !!only && !only.includes(k);
+  try { f = fluidOf(spec); } catch (e) { return T.map((_, k) => skip(k) ? CAS_SKIP : e instanceof Fail ? e.code : 'err.fluid'); }
   const b = srcSink(i);
-  return T.map(Tc => {
+  return T.map((Tc, k) => {
+    if (skip(k)) return CAS_SKIP;
     // a time limit for each point (the search): a point that runs out of it counts as failed
     timeLimit(lim);
     let r: CasPt | string;

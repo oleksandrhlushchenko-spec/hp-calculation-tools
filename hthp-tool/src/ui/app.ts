@@ -6,7 +6,7 @@ import { FLUIDS, onBeat, CLASSES, specName, specSafety, normSpec, type FluidSpec
 import { compute, type CalcOut } from '../core/engine';
 import { heAddr, heGo, heSave, heButtons, heNormUrl } from './he';
 import { initCP, cpReady, cpHealthy, reloadCP } from '../core/cp';
-import { candidates, evalSafe, rank, mergeRows, selList, selCount, selStages, tern, npOf, failRow, selCycs, SEL_CYCS, SEL_DESC, SEL_DEFAULT, type SelKey, type SelOpts, type SelRow, type SelSort, type SelSpec } from '../core/select';
+import { candidates, evalSafe, rank, mergeRows, selList, selCount, selStages, isTabSt, tern, npOf, failRow, selCycs, SEL_CYCS, SEL_DESC, SEL_DEFAULT, type SelKey, type SelOpts, type SelRow, type SelSort, type SelSpec } from '../core/select';
 import { t, ts, num, setLang, getLang, type Lang } from './i18n';
 import { plotSize, esc, plot } from './plot';
 import { scheme } from './scheme';
@@ -434,7 +434,7 @@ async function startEngine(): Promise<void> {
 const HANG_SEL_MS = 30000, HANG_CALC_MS = 90000, HANG_CALC_MAX_MS = 600000;
 /** a job of the search counts as stuck after: a candidate of the single-stage cycle HANG_SEL_MS, a chain, a cascade
  *  or a table of a cascade circuit (ten points) four times that */
-const hangOf = (j: SelSpec) => ((j.cyc ?? 'single') === 'single' && !j.st?.match(/^[Tt][LH]$/) ? 1 : 4) * HANG_SEL_MS;
+const hangOf = (j: SelSpec) => ((j.cyc ?? 'single') === 'single' && !isTabSt(j.st) ? 1 : 4) * HANG_SEL_MS;
 let dog = 0, cur: { what: 'calc' | 'sel'; id: number; k?: number; t0?: number } | null = null, restarting = false;
 function watch(w: { what: 'calc' | 'sel'; id: number; k?: number; t0?: number } | null, beat = false): void {
   clearTimeout(dog); cur = w;

@@ -88,7 +88,7 @@ export const setIsoRound = (q: number) => { isoRound = Number.isFinite(q) && q >
 /** isobars built again on a fresh CoolProp state (rebuilt) and those still missing a part after it (gap) */
 export const isoStat = { rebuilt: 0, gap: 0 };
 /** saturated states solved again because the QT flash at the PQ temperature gave a pressure beside the given one */
-export const satStat = { fixed: 0 };
+export const satStat = { fixed: 0, filled: 0, refused: 0 };
 /** an isobar with a saturation that lacks a node within 1.5 K above the dew or below the bubble temperature (inside its
  *  temperature range) */
 function isoGap(I: Isobar, Tlo: number, Thi: number): boolean {
@@ -173,9 +173,10 @@ export class Isobar {
   get hMin() { return this.h[0]; }
   get hMax() { return this.h[this.h.length - 1]; }
 }
-/** coarse pressure grid of the blended isobars (ln p) and its switch (for comparisons) */
-const BLEND = 1e-2;
-export const blendOpt = { on: true };
+/** the blended isobars of the search mode: their switch (for comparisons), the step of the coarse pressure grid in
+ *  ln p, the highest pressure as a part of the cricondenbar, and the step (K) to which the upper temperature of a node
+ *  isobar is rounded up, so one node serves the requests of a range of limits (0: a node for every limit) */
+export const blendOpt = { on: true, step: 2e-2, top: 0.8, capStep: 50 };
 /** the part of a near-critical isobar inside the envelope from (p, T) flashes (switch for comparisons) */
 export const nearCritPT = { on: true };
 export const blendStat = { n: 0, exact: 0 };
@@ -359,6 +360,102 @@ export class Fluid {
    *  envelope and its enthalpy against the single-phase state just beside it; a wrong one is solved again by QT flashes
    *  from the envelope temperature (secant on the pressure) */
   private satQ(p: number, q: 0 | 1): { T: number; h: number; s: number; d: number } | null {
+    const r = this.satQ0(p, q);
+    return r || this.pure ? r : this.satFill(p, q);
+  }
+  /** quality of the (p, T) flash: between 0 and 1 inside the two-phase region; NaN where the flash fails */
+  private qPT(p: number, T: number): number {
+    if (!this.up(PAIR.PT, p, T)) return NaN;
+    try { return this.AS.Q(); } catch { return NaN; }
+  }
+  /** the saturation temperature from the (p, T) flash alone: the boundary of the two-phase region near Tg (first
+   *  step d, K), its quality extrapolated to q; NaN if no boundary is found */
+  private satPT(p: number, q: 0 | 1, Tg: number, d0: number): number {
+    const two = (x: number) => x > 1e-12 && x < 1 - 1e-12, sg = q === 1 ? -1 : 1;
+    let Tin = NaN, xin = NaN, Tout = NaN;
+    for (let d = d0; d <= 5 && !(Number.isFinite(Tin) && Number.isFinite(Tout)); d *= 2) {
+      if (!Number.isFinite(Tin)) { const T = Tg + sg * d, Q = this.qPT(p, T); if (two(Q)) { Tin = T; xin = Math.abs(q - Q); } }
+      if (!Number.isFinite(Tout)) { const T = Tg - sg * d, Q = this.qPT(p, T); if (!Number.isNaN(Q) && !two(Q)) Tout = T; }
+    }
+    if (!Number.isFinite(Tin) || !Number.isFinite(Tout)) return NaN;
+    // the quality is close to linear in T beside the boundary: two points inside give the temperature where it
+    // reaches q; a point most of the way there confirms it (a step that leaves the two-phase region moves the outer
+    // bound instead)
+    let Tp = NaN, xp = NaN, Ts = NaN;
+    for (let it = 0; it < 24 && Math.abs(Tout - Tin) > 2e-6; it++) {
+      const est = Number.isFinite(Tp) && xp !== xin ? Tin - xin * (Tin - Tp) / (xin - xp) : NaN, inside = (est - Tin) * (est - Tout) < 0;
+      if (inside && Math.abs(est - Ts) < 2e-5) return est;
+      if (inside) Ts = est;
+      const T = inside ? Tin + 0.6 * (est - Tin) : (Tin + Tout) / 2, Q = this.qPT(p, T);
+      if (two(Q)) { Tp = Tin; xp = xin; Tin = T; xin = Math.abs(q - Q); } else if (!Number.isNaN(Q)) Tout = T; else return NaN;
+    }
+    const est = Number.isFinite(Tp) && xp !== xin ? Tin - xin * (Tin - Tp) / (xin - xp) : Tin;
+    return (est - Tin) * (est - Tout) <= 0 ? est : Tin;
+  }
+  /** the nearest pressure on one side (sg), within d in ln p, whose saturation states are already known */
+  private satNear(p: number, q: 0 | 1, sg: 1 | -1, dMax: number): { p: number; T: number; d: number } | null {
+    let best: { p: number; T: number; d: number } | null = null;
+    for (const x of this.satC.values()) {
+      if (!x) continue;
+      const d = sg * Math.log(x.p / p);
+      if (d > 1e-9 && d <= dMax && (!best || d < best.d)) best = { p: x.p, T: q ? x.Td : x.Tb, d };
+    }
+    return best;
+  }
+  /** a saturated state where the flashes of CoolProp give none. In bands of pressure (up to 13 % wide, 1-13 % of
+   *  the pressures of some mixtures: R290/R152a, R290/R245fa, R290/R32, R290/R744) the PQ flash of the dew point
+   *  returns a temperature tens of kelvin off or fails, and the QT flash a pressure a hundred times too high. The
+   *  temperature then comes from the nearest pressures on both sides that have the state (1/T linear in ln p; across a
+   *  wide band refined on the boundary of the two-phase region of the (p, T) flash), and the state from the (p, T)
+   *  flash with the phase imposed: the saturated vapour (liquid) at the dew (bubble) point has the bulk composition. */
+  private satFill(p: number, q: 0 | 1): { T: number; h: number; s: number; d: number } | null {
+    const ph = q === 1 ? PHASE.gas : PHASE.liq;
+    if (ph === null || typeof this.AS.specify_phase !== 'function') return null;
+    const env = this.envelope(), pTop = env ? Math.max(...env.p) * 0.999 : Infinity;
+    const Tenv = (x: number) => { const cr = this.envCross(x); return cr.length === 2 ? (q === 0 ? Math.min(...cr) : Math.max(...cr)) : NaN; };
+    // the nearest pressure on one side that has the state: among those already calculated, else tried at growing steps
+    const nb = (sg: 1 | -1) => {
+      const best = this.satNear(p, q, sg, 0.12);
+      if (best && best.d <= 0.02) return best;
+      for (const d of [0.003, 0.008, 0.02, 0.05, 0.12]) {
+        if (best && d >= best.d) break;
+        const x = p * Math.exp(sg * d); if (x >= pTop) break;
+        const r = this.satQ0(x, q, 2); if (r) return { p: x, T: r.T, d };
+      }
+      return best;
+    };
+    const a = nb(-1), b = nb(1), Te = Tenv(p);
+    let T = NaN;
+    if (a && b) T = 1 / (1 / a.T + Math.log(p / a.p) / Math.log(b.p / a.p) * (1 / b.T - 1 / a.T));
+    if (!(a && b && Math.max(a.d, b.d) <= 0.02)) {
+      // no close neighbours on both sides: only a boundary that the (p, T) flash itself shows, beside the envelope
+      // (a band where the bubble point fails too, at low temperature, has no such boundary and stays without states)
+      const Tr = this.satPT(p, q, Number.isFinite(T) ? T : Te, Number.isFinite(T) ? 0.03 : 0.3);
+      if (!Number.isFinite(Tr) || !(Math.abs(Tr - Te) < 0.5)) return null;
+      T = Tr;
+    }
+    const r = this.satAt(p, q, T);
+    if (r) satStat.filled++;
+    return r;
+  }
+  /** the saturated state at a known saturation temperature: the (p, T) flash with the phase imposed (the saturated
+   *  vapour at the dew point and the liquid at the bubble point have the bulk composition) */
+  private satAt(p: number, q: 0 | 1, T: number): { T: number; h: number; s: number; d: number } | null {
+    const ph = q === 1 ? PHASE.gas : PHASE.liq, two = (x: number) => x > 1e-12 && x < 1 - 1e-12;
+    if (ph === null || typeof this.AS.specify_phase !== 'function') return null;
+    let r: { T: number; h: number; s: number; d: number } | null = null;
+    this.AS.specify_phase!(ph);
+    try { if (this.up(PAIR.PT, p, T)) r = { T, h: this.AS.hmass(), s: this.AS.smass(), d: this.AS.rhomass() }; } finally { this.AS.unspecify_phase!(); }
+    // the imposed phase fails near the top of the envelope: the single-phase state a few millikelvin outside the dome
+    for (let e = 2e-3; !r && e < 0.05; e *= 4) {
+      const Q = this.qPT(p, T + (q ? e : -e));
+      if (!Number.isNaN(Q) && !two(Q)) r = { T, h: this.AS.hmass(), s: this.AS.smass(), d: this.AS.rhomass() };
+    }
+    return r;
+  }
+  /** (plain 1: a state without a word from the QT flash is taken as it is; 2: only a state that the QT flash
+   *  reproduces, none of the longer ways: for the neighbours of a state under repair) */
+  private satQ0(p: number, q: 0 | 1, plain: 0 | 1 | 2 = 0): { T: number; h: number; s: number; d: number } | null {
     const st = () => ({ T: this.AS.T(), h: this.AS.hmass(), s: this.AS.smass(), d: this.AS.rhomass() });
     const pq = this.up(PAIR.PQ, p, q) ? st() : null;
     if (this.pure) return pq;
@@ -393,10 +490,31 @@ export class Fluid {
       // flash by temperature has wrong roots of its own at low pressures.) The state is then solved by QT flashes
       let d = NaN;
       if (this.up(PAIR.QT, q, pq.T)) d = this.AS.p() / p - 1;
-      if (!(Math.abs(d) > 1e-4 && Math.abs(d) < 0.3)) return pq;
+      if (Math.abs(d) <= 1e-4) return pq;
+      if (plain === 2) return null;
+      // no word from the QT flash (it fails or lands far away), or one that the secant cannot follow: the temperature
+      // is checked against the boundary of the two-phase region of the (p, T) flash (in the bands where the flashes
+      // fail, a dew temperature 0.02-3.6 K off passed the two checks above)
+      const side = () => {
+        if (plain) return pq;
+        // (first the cheap check: on the line of the same state at pressures beside it, those already known within
+        // 2 %, else 0.3 % below and above)
+        const at = (sg: 1 | -1) => this.satNear(p, q, sg, 0.02) ?? (() => { const x = p * Math.exp(sg * 0.003), r = this.satQ0(x, q, 1); return r ? { p: x, T: r.T, d: 0.003 } : null; })();
+        const lo = at(-1), hi = lo ? at(1) : null;
+        if (lo && hi && Math.abs(1 / (1 / lo.T + Math.log(p / lo.p) / Math.log(hi.p / lo.p) * (1 / hi.T - 1 / lo.T)) - pq.T) < 1e-3) return pq;
+        const Tr = this.satPT(p, q, pq.T, 0.03);
+        if (Number.isFinite(Tr)) { if (Math.abs(Tr - pq.T) < 1e-3) return pq; satStat.refused++; return this.satAt(p, q, Tr); }
+        // no boundary within reach: the state falls only if the flashes show the same phases on both sides of it
+        const two = (x: number) => x > 1e-12 && x < 1 - 1e-12, a = this.qPT(p, pq.T + (q ? -0.05 : 0.05)), b = this.qPT(p, pq.T + (q ? 0.05 : -0.05));
+        if (Number.isNaN(a) || Number.isNaN(b) || (two(a) && !two(b))) return pq;
+        satStat.refused++;
+        return null;
+      };
+      if (!(Math.abs(d) < 0.3)) return side();
       satStat.fixed++;
-      return secant(pq.T, 8) ?? pq;
+      return secant(pq.T, 8) ?? side();
     }
+    if (plain === 2) return null;
     if (!Number.isFinite(Te)) return pq && near(pq) ? pq : null;
     // the envelope itself can be wrong (some ternary mixtures): a PQ state that the QT flash at its temperature
     // reproduces, and that matches the single-phase state beside it, stands on its own (away from the critical region,
@@ -439,14 +557,17 @@ export class Fluid {
    *  trial pressures between them */
   iso(p: number, Tcap?: number, blend = false): Isobar {
     if (blend && blendOpt.on && !this.pure && isoRound === 0) {
-      const k = Math.floor(Math.log(p) / BLEND + 1e-7), pa = Math.exp(k * BLEND), pb = Math.exp((k + 1) * BLEND);
-      if (p / pa - 1 < 1e-9) return this.iso(pa, Tcap);
-      const cap = Tcap === undefined ? this.Thi : Math.min(this.Thi, Math.ceil(Tcap / 5) * 5 + 5), key = p.toPrecision(12) + '|' + cap;
+      const BLEND = blendOpt.step, k = Math.floor(Math.log(p) / BLEND + 1e-7), pa = Math.exp(k * BLEND), pb = Math.exp((k + 1) * BLEND);
+      // the nodes of the grid with one upper temperature for a range of requests (capStep), so a node is not built
+      // again for every limit
+      const TcN = Tcap === undefined || !(blendOpt.capStep > 0) ? Tcap : Math.ceil(Tcap / blendOpt.capStep) * blendOpt.capStep;
+      if (p / pa - 1 < 1e-9) return this.iso(pa, TcN);
+      const cap = TcN === undefined ? this.Thi : Math.min(this.Thi, Math.ceil(TcN / 5) * 5 + 5), key = p.toPrecision(12) + '|' + cap + '|' + BLEND;
       const hit = this.blC.get(key);
       if (hit) { hit.used = ++tick; return hit; }
-      const A = this.iso(pa, Tcap), B = this.iso(pb, Tcap);
+      const A = this.iso(pa, TcN), B = this.iso(pb, TcN);
       const env = this.envelope(), pTop = env ? Math.max(...env.p) : NaN;
-      if (A.sat && B.sat && pb < 0.8 * pTop && A.h.length > 8 && B.h.length > 8) {
+      if (A.sat && B.sat && pb < blendOpt.top * pTop && A.h.length > 8 && B.h.length > 8) {
         const r = blendIso(A, B, p);
         if (r) { if (!cut()) this.keep(this.blC, key, r); blendStat.n++; return r; }
       }

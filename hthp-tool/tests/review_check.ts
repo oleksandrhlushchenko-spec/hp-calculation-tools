@@ -4,8 +4,8 @@
 // search mode, the patch of the CoolProp loader.
 import { readFileSync } from 'node:fs';
 import { loadCP } from './node_cp';
-import { DEFAULTS, solve, clearFluids, fluidOf, casTable, type CasPt, type Inputs } from '../src/core/cycle';
-import { Isobar, isoMem, timeLimit, type FluidSpec } from '../src/core/fluid';
+import { DEFAULTS, solve, clearFluids, fluidOf, casTable, evapOpt, type CasPt, type Inputs } from '../src/core/cycle';
+import { Isobar, isoMem, timeLimit, blendOpt, type FluidSpec } from '../src/core/fluid';
 import { phaseOpt, setTrust, trustOpt } from '../src/core/cp';
 await loadCP();
 let bad = 0;
@@ -84,7 +84,7 @@ check(readFileSync('vendor/coolprop/coolprop.js', 'utf8').includes('mcMemo'), 'C
   const f = fluidOf({ ids: ['R290', 'R600'], w: [0.5, 0.5] });
   let worst = 0;
   for (const p of [2.37e5, 4.613e5, 8.05e5, 11.9e5]) {
-    const E = f.iso(p, 320), B = f.iso(p, 320, true), s = E.sat!;
+    const E = f.iso(p, 350), B = f.iso(p, 350, true), s = E.sat!;
     for (const h of [s.hb - 30e3, s.hb, s.hb + 0.3 * (s.hd - s.hb), s.hb + 0.9 * (s.hd - s.hb), s.hd, s.hd + 15e3]) worst = Math.max(worst, Math.abs(B.Th(h) - E.Th(h)));
     worst = Math.max(worst, Math.abs(B.sat!.Td - s.Td), Math.abs(B.sat!.Tb - s.Tb));
   }
@@ -125,6 +125,36 @@ check(readFileSync('vendor/coolprop/coolprop.js', 'utf8').includes('mcMemo'), 'C
   check(m.nodes > 0 && m.nodes <= m.budget, `isobars kept: ${m.nodes} nodes of ${m.budget}`);
   clearFluids();
   check(isoMem().nodes === 0 && isoMem().fluids === 0, 'no nodes and no fluids left after clearFluids');
+}
+// the search of the evaporating pressure: CoolProp has no dew point for some mixtures at scattered pressures
+// (R290/R152a 50/50: about 4 % of the pressures of the search grid). A bisection that took such a pressure for a
+// broken approach ended at a pressure far below the answer (the point at the third cascade temperature: 12.1 bar and
+// COP 1.914 between 17.2 and 21.5 bar); the evaporating pressure rises with the cascade temperature
+{
+  const inp = { ...DEFAULTS, Twi: 100, Two: 150, pRound: 0, pMode: 'opt', cmpMode: 'eta' } as Inputs;
+  clearFluids();
+  const t = casTable(inp, 'H', { ids: ['R290', 'R152a'], w: [0.5, 0.5] }).filter((x): x is CasPt => typeof x !== 'string');
+  const rise = t.every((x, k) => k === 0 || (x.pe > t[k - 1].pe * 1.05 && x.pe < t[k - 1].pe * 1.2 && x.COP > t[k - 1].COP));
+  check(t.length >= 6 && rise, `high-circuit table of R290/R152a 50/50: ${t.length} points, the evaporating pressure and COP rise from point to point (${t.map(x => (x.pe / 1e5).toFixed(1)).join(' ')} bar)`);
+  // the same answer as the bisection where it meets no such pressure, with the exact isobars
+  const spec = { ids: ['R290', 'R600'], w: [0.5, 0.5] }, run = (sec: boolean) => { evapOpt.secant = sec; blendOpt.on = false; clearFluids(); try { return casTable(inp, 'H', spec); } finally { evapOpt.secant = true; blendOpt.on = true; } };
+  const a = run(true), b = run(false);
+  const same = a.every((x, k) => { const y = b[k]; return typeof x === 'string' ? x === y : typeof y !== 'string' && Math.abs(x.pe / y.pe - 1) < 1e-12 && Math.abs(x.COP / y.COP - 1) < 1e-9; });
+  check(same, 'R290/R600 50/50: the search by secant steps gives the pressures of the bisection');
+  clearFluids();
+}
+// saturation states where the flashes of CoolProp give none or a wrong one: around 2.3-2.4 bar the dew point of
+// R290/R152a 50/50 fails at most pressures (the QT flash returns hundreds of bar), near 4.42 bar R290/R601a 70/30 kept
+// dew temperatures 1.5-2.8 K off. Every pressure has its states and the dew temperature follows a smooth line
+{
+  clearFluids();
+  for (const [spec, pa] of [[{ ids: ['R290', 'R152a'], w: [0.5, 0.5] }, 2.30e5], [{ ids: ['R290', 'R601a'], w: [0.7, 0.3] }, 4.38e5]] as [FluidSpec, number][]) {
+    const f = fluidOf(spec), k0 = Math.ceil(Math.log(pa) / 1e-3), S = Array.from({ length: 60 }, (_, j) => f.sat(Math.exp((k0 + j) * 1e-3)));
+    let worst = 0, wh = 0;
+    for (let j = 1; j + 1 < S.length; j++) { const a = S[j - 1], b = S[j], c = S[j + 1]; if (a && b && c) { worst = Math.max(worst, Math.abs(b.Td - (a.Td + c.Td) / 2), Math.abs(b.Tb - (a.Tb + c.Tb) / 2)); wh = Math.max(wh, Math.abs(b.hd - (a.hd + c.hd) / 2)); } }
+    check(S.every(x => !!x) && worst < 2e-3 && wh < 20, `${f.name} at ${(pa / 1e5).toFixed(2)} bar and 6 % above: saturation states at all 60 pressures, off the line of their neighbours by ${worst.toExponential(1)} K, ${wh.toFixed(1)} J/kg`);
+  }
+  clearFluids();
 }
 console.log(bad ? `${bad} FAILED` : 'all ok');
 if (bad) process.exit(1);
