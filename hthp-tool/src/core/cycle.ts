@@ -7,7 +7,7 @@
 //  chainC  - N machines, evaporators in parallel on the source, gas coolers / condensers in series on the sink
 // Heat exchangers are counterflow with a minimum temperature approach (pinch); every heat exchanger profile is checked
 // along its whole length. Pressure drops are neglected. Units inside: K, Pa, J/kg, W; inputs in C, bar, kW.
-import { Fluid, Isobar, Water, TK, specName, specKey, normSpec, useTick, setIsoRound, timeLimit, timeLimitHit, type FluidSpec } from './fluid';
+import { Fluid, Isobar, Water, TK, FLUIDS, specName, specKey, normSpec, useTick, setIsoRound, timeLimit, timeLimitHit, type FluidSpec } from './fluid';
 import { cpGen } from './cp';
 import { airSide, airHeat, airRhAt, steamSide, vAir, type Side } from './media';
 import { cmpById, cmpAt, cmpList, cmpOwn, inEnv, type Cmp } from './comp';
@@ -33,6 +33,8 @@ export interface Inputs {
   evOut: 'sh' | 'x'; xOut: number;
   /** refrigerant search: a mixture keeps the optimum of the pressure-grid search (no exact polish) */
   selRough?: boolean;
+  /** refrigerant search: a pure fluid marked noTd (ammonia) is not held to TdMax */
+  selNoTd?: boolean;
   /** isobars at pressures rounded to this step, Pa (0: exact); a faster calculation of mixtures, cascades and chains */
   pRound: number;
   eco: 'on' | 'off'; pmMode: 'geo' | 'opt' | 'fixed'; Tm: number;   // two-stage with flash economizer; intermediate pressure
@@ -767,9 +769,11 @@ function media(i: Inputs, r: Result): void {
 }
 /** the compressor model of the inputs where it applies: the single-stage cycle without the economizer */
 export const cmpOn = (i: Inputs) => i.cmpMode === 'model' && i.cyc === 'single' && i.eco !== 'on' && !!cmpById(i.cmp);
+/** discharge temperature limit of a circuit with fluid f, C */
+const tdLim = (i: Inputs, f: Fluid) => i.selNoTd && f.pure && FLUIDS.some(d => d.noTd && d.id === f.spec.ids[0]) ? Infinity : i.TdMax;
 function mOpts(i: Inputs, f: Fluid): MOpts {
   return { f, eta: i.eta, eta2: i.eta2, cmp: i.cyc === 'single' && cmpOn(i) ? cmpById(i.cmp) : undefined, fid: pureId(f.spec), SH: evOut(i, i.SH, i.ihx === 'on' && i.eps > 0), dTe: i.srcM === 'air' ? 0 : i.dTe, dTc: i.dTc, sc: i.scMin, scW: i.scMode === 'water' && i.sinkM !== 'steam', eps: i.ihx === 'on' ? i.eps : 0,
-    eco: i.eco === 'on' && f.pure ? { mode: i.pmMode, Tm: i.Tm } : null, TdMax: i.TdMax + TK };
+    eco: i.eco === 'on' && f.pure ? { mode: i.pmMode, Tm: i.Tm } : null, TdMax: tdLim(i, f) + TK };
 }
 /** one machine at the given or the optimum high pressure */
 function machine(i: Inputs, o: MOpts, b: Bounds, pFixed: number | null, around?: number, quick = false, pkey?: string): { m: Mach; opt: OptOut<Mach> | null } {
@@ -850,7 +854,7 @@ function casLowAt(i: Inputs, f: Fluid, b: Bounds, Tc: number): CasPt {
   }
   if (!(h2 > h3)) throw new Fail('err.casL');
   const T2 = Ic.Th(h2) - TK;
-  if (T2 > i.TdMax) throw new Fail('err.td');
+  if (T2 > tdLim(i, f)) throw new Fail('err.td');
   const d1 = ev.I.dh(h1);
   return { COP: (h2 - h3) / (h2 - h1), pe, pc: pcL, T2, vs: d1 > 0 ? 1 / d1 / (h2 - h3) : NaN };
 }
@@ -858,7 +862,7 @@ function casLowAt(i: Inputs, f: Fluid, b: Bounds, Tc: number): CasPt {
 function casHighAt(i: Inputs, f: Fluid, b0: Bounds, Tc: number): CasPt {
   const eps = i.ihx === 'on' ? i.eps : 0;
   const o: MOpts = { f, eta: i.eta2, eta2: i.eta2, fid: null, SH: evOut(i, i.SH2, eps > 0), dTe: i.dTcas, dTc: i.dTc, sc: i.scMin,
-    scW: i.scMode === 'water' && i.sinkM !== 'steam', eps, eco: null, TdMax: i.TdMax + TK };
+    scW: i.scMode === 'water' && i.sinkM !== 'steam', eps, eco: null, TdMax: tdLim(i, f) + TK };
   // the low side in the cascade exchanger: liquid out at Tc, condensing at Tc + SCL, its hot gas over the last tenth
   const src = (x: number) => Tc + Math.min(i.SCL, i.SCL * x / 0.05) + Math.max(0, x - 0.9) * 300;
   const b: Bounds = { src, sink: b0.sink, K: b0.K };
@@ -1131,7 +1135,7 @@ function cascadeAt(i: Inputs, fL: Fluid, fH: Fluid, b: Bounds, pcL: number, pcH:
     return { pts, segs, W: h2 - h1, Qh: h2 - h3, Qe: ev.h1e - h4, pe: ev.pe, pc: Ic.p, Te: ev.Te, T2: P['2'].T, sgen, COP: (h2 - h3) / (h2 - h1) };
   };
   const L = ptsOf(evL, IcL, h1L, h2L, h3L, qL, h4L, epsL), H = ptsOf(evH, IcH, h1H, h2H, h3H, qH, h4H, epsH);
-  if (L.T2 + TK > i.TdMax + TK || H.T2 + TK > i.TdMax + TK) throw new Fail('err.td');
+  if (L.T2 > tdLim(i, fL) || H.T2 > tdLim(i, fH)) throw new Fail('err.td');
   // per 1 kg/s in the high circuit: the low circuit carries the cascade duty
   const mL = H.Qe / L.Qh;
   const COP = H.Qh / (H.W + mL * L.W);

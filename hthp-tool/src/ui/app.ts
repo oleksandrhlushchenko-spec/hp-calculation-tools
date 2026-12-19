@@ -6,7 +6,7 @@ import { FLUIDS, onBeat, CLASSES, specName, specSafety, normSpec, type FluidSpec
 import { compute, type CalcOut } from '../core/engine';
 import { heAddr, heGo, heSave, heButtons, heNormUrl } from './he';
 import { initCP, cpReady, cpHealthy, reloadCP } from '../core/cp';
-import { candidates, evalSafe, rank, mergeRows, selList, selCount, selStages, isTabSt, tern, npOf, failRow, selCycs, SEL_CYCS, SEL_DESC, SEL_DEFAULT, type SelKey, type SelOpts, type SelRow, type SelSort, type SelSpec } from '../core/select';
+import { candidates, evalSafe, rank, mergeRows, selList, selCount, selStages, casStages, isTabSt, tern, npOf, failRow, selCycs, SEL_CYCS, SEL_DESC, SEL_DEFAULT, type SelKey, type SelOpts, type SelRow, type SelSort, type SelSpec } from '../core/select';
 import { t, ts, num, setLang, getLang, type Lang } from './i18n';
 import { plotSize, esc, plot } from './plot';
 import { scheme } from './scheme';
@@ -796,62 +796,91 @@ function triFill(node: Map<string, number>, hue: (c: number) => number[], xy: (w
   g.putImageData(img, 0, 0);
   return `<image href="${cv.toDataURL('image/png')}" x="0" y="0" width="${W}" height="${H}"/>`;
 }
-/** a ternary search: its three stages, the best triple against the pure main component and the best binary mixture,
- *  the COP of the best triple over its composition triangle and the best of every triple */
-function ternBlock(o: SelOpts, rows0: SelRow[], ranked: SelRow[]): string {
-  // the stages of the first scheme with one fluid (the single-stage cycle or a chain)
-  const c = selCycs(o).find(x => x !== 'cascade') ?? 'single', rows = rows0.filter(r => (r.cyc ?? 'single') === c);
-  const S = selStages(o, rows, c), good = (r: SelRow) => r.ok && r.pass, ofSt = (x: string) => rows.filter(r => (r.st ?? 'b') === x);
-  const bin = ofSt('b'), t2 = ofSt('t'), t3 = ofSt('r'), mr = mergeRows(rows);
-  const time = (rs: SelRow[]) => rs.reduce((a, r) => a + (r.ms ?? 0), 0);
+const selTime = (rs: SelRow[]) => rs.reduce((a, r) => a + (r.ms ?? 0), 0);
+/** one stage of a search: its number, whether it has started, its name and lines */
+const stg = (k: number, on: boolean, name: string, lines: string[]) => `<div class="st${on ? ' on' : ''}"><b>${k}</b><div><span>${name}</span>${lines.filter(Boolean).map(l => `<small>${l}</small>`).join('')}</div></div>`;
+const stgs = (items: string[]) => `<div class="card tstg" style="--n:${items.length}">${items.join('')}</div>`;
+const ofSt = (rows: SelRow[], ...x: string[]) => rows.filter(r => x.includes(r.st ?? 'b'));
+const good = (r: SelRow) => r.ok && r.pass;
+const ofN = (k: number, n?: number) => (n === undefined ? `${k}` : `${Math.min(k, n)} / ${n}`);
+/** the stages of a scheme with one fluid (single-stage cycle, chains): pure and binary, [ternary grid, refinement],
+ *  exact polish */
+function plainStages(o: SelOpts, rows: SelRow[], c: CycleType): string {
+  const S = selStages(o, rows, c), bin = ofSt(rows, 'b'), t2 = ofSt(rows, 't'), t3 = ofSt(rows, 'r'), ex = ofSt(rows, 'e');
+  const s1 = stg(1, true, t(o.mix ? 'sel.s1' : 'sel.s1p'), [`${ofN(bin.length, S.nb)} · ${mins(selTime(bin))}`, S.partners.length ? `${t('sel.prt')}: ${S.partners.join(', ')}` : '']);
+  const sE = (k: number) => stg(k, S.ne > 0, t('sel.s4'), S.ne ? [`${S.ne} · ${mins(selTime(ex))}`] : ['—']);
+  if (!tern(o)) return stgs(o.mix ? [s1, sE(2)] : [s1]);
+  const edge = t2.filter(r => r.spec.ids.length === 2);
+  return stgs([s1,
+    stg(2, bin.length >= S.nb && S.nt > 0, t('sel.s2'), S.nt ? [`${ofN(t2.length, S.nt)} · ${mins(selTime(t2))}`, `${t2.filter(good).length} ${t('sel.solved')}`, edge.length ? `${t('sel.edge')}: ${edge.length}` : ''] : ['—']),
+    stg(3, t3.length > 0, t('sel.s3'), t3.length ? [`${t3.length} · ${mins(selTime(t3))}`, S.best ? `${t('sel.bestt')}: ${S.best.spec.ids.join('/')} ${pct(S.best.spec.w)}` : ''] : ['—']),
+    sE(4)]);
+}
+/** the stages of the cascade: circuit tables, the rest of the high tables, [ternary tables and their rest], cascades of
+ *  the leading pairs, exact runs */
+function casStagesHtml(o: SelOpts, rows0: SelRow[]): string {
+  const S = casStages(o, rows0), rows = rows0.filter(r => r.cyc === 'cascade'), tm = (...x: string[]) => mins(selTime(ofSt(rows, ...x)));
+  const out = [stg(1, true, t('sel.cs1'), [`${ofN(S.tab, 2 * S.n)} · ${tm('TL', 'TH')}`, t('sel.cs1n')])];
+  out.push(stg(2, S.rh > 0 || S.nRH !== undefined, t('sel.cs2'), S.nRH === undefined ? ['—'] : [`${ofN(S.rh, S.nRH)} · ${tm('RH')}`]));
+  if (tern(o)) {
+    out.push(stg(3, S.nt !== undefined, t('sel.cs3'), S.nt === undefined ? ['—'] : [`${ofN(S.t, S.nt)} · ${tm('tL', 'tH')}`, S.pL.length ? `${t('sel.prtL')}: ${S.pL.join(', ')}` : '', S.pH.length ? `${t('sel.prtH')}: ${S.pH.join(', ')}` : '']));
+    out.push(stg(4, S.nrH !== undefined, t('sel.cs4'), S.nrH === undefined ? ['—'] : [`${ofN(S.rH, S.nrH)} · ${tm('rH')}`]));
+  }
+  const k = out.length;
+  out.push(stg(k + 1, S.nc !== undefined, t('sel.cs5'), S.nc === undefined ? ['—'] : [`${ofN(S.c, S.nc)} · ${tm('c')}`, S.best ? `${t('sel.bestt')}: ${esc(S.best.name)}` : '']));
+  out.push(stg(k + 2, S.e > 0, t('sel.s4'), S.ne === undefined ? ['—'] : [`${ofN(S.e, S.ne)} · ${tm('e')}`]));
+  return stgs(out);
+}
+/** a ternary search on a scheme with one fluid: the best triple against the pure main component and the best binary
+ *  mixture, the COP of the best triple over its composition triangle and the best of every triple */
+function ternPart(o: SelOpts, rows: SelRow[], c: CycleType): string {
+  const S = selStages(o, rows, c), mr = mergeRows(rows), bin = ofSt(rows, 'b');
   const pure = bin.find(r => r.spec.ids.length === 1 && r.spec.ids[0] === o.main && r.ok);
   const bb = bin.filter(r => good(r) && r.spec.ids.length === 2 && r.spec.ids[0] === o.main).sort((a, b) => b.COP - a.COP)[0];
-  const best = S.best, all = rank(rows0, st.selSort);
-  const st3 = (k: number, on: boolean, name: string, lines: string[]) => `<div class="st${on ? ' on' : ''}"><b>${k}</b><div><span>${name}</span>${lines.map(l => `<small>${l}</small>`).join('')}</div></div>`;
-  let h = (selCycs(o).length > 1 ? `<h3 class="tsch">${t('cyc.' + c)}</h3>` : '') + `<div class="card tstg">`
-    + st3(1, true, t('sel.s1'), [`${Math.min(bin.length, S.nb)} / ${S.nb} · ${mins(time(bin))}`, S.partners.length ? `${t('sel.prt')}: ${S.partners.join(', ')}` : ''])
-    + st3(2, bin.length >= S.nb && S.nt > 0, t('sel.s2'), S.nt ? [`${t2.length} / ${S.nt} · ${mins(time(t2))}`, `${t2.filter(good).length} ${t('sel.solved')}`] : ['—'])
-    + st3(3, t3.length > 0, t('sel.s3'), t3.length ? [`${t3.length} · ${mins(time(t3))}`, best ? `${t('sel.bestt')}: ${best.spec.ids.join('/')} ${pct(best.spec.w)}` : ''] : ['—'])
-    + st3(4, S.ne > 0, t('sel.s4'), S.ne ? [`${S.ne} · ${mins(time(ofSt('e')))}`] : ['—'])
-    + `</div>`;
-  if (!best) return h + selBest(ranked);
+  const best = S.best, all = rank(selRes!.rows, st.selSort);
+  if (!best) return '';
   const d = (a: number, b: number) => `${a >= b ? '+' : ''}${num((a / b - 1) * 100, 1)} %`;
-  h += `<div class="spbest"><div class="card"><span class="kl">${t('sel.tbest')}</span><b class="bn">${esc(best.spec.ids.join(' / '))}${best.bip ? ` <span title="${esc(t('w.bipest'))}">≈</span>` : ''}</b><span class="bv">${pct(best.spec.w)} % · COP ${num(best.COP, 3)} · ${best.cls}${best.est ? '*' : ''} · GWP ${num(best.gwp, 0)}</span><button type="button" class="lnk" data-take="${all.indexOf(best)}">${t('sel.take2')}</button></div>`
+  let h = `<div class="spbest"><div class="card"><span class="kl">${t('sel.tbest')}</span><b class="bn">${esc(best.spec.ids.join(' / '))}${best.bip ? ` <span title="${esc(t('w.bipest'))}">≈</span>` : ''}</b><span class="bv">${pct(best.spec.w)} % · COP ${num(best.COP, 3)} · ${best.cls}${best.est ? '*' : ''} · GWP ${num(best.gwp, 0)}</span><button type="button" class="lnk" data-take="${all.indexOf(best)}">${t('sel.take2')}</button></div>`
     + (pure ? `<div class="card"><span class="kl">${t('sel.vpure')} ${esc(o.main)}</span><b class="bn">${d(best.COP, pure.COP)}</b><span class="bv">COP ${num(pure.COP, 3)} → ${num(best.COP, 3)}</span></div>` : '')
     + (bb ? `<div class="card"><span class="kl">${t('sel.vbin')}</span><b class="bn">${d(best.COP, bb.COP)}</b><span class="bv">${esc(bb.spec.ids.join('/'))} ${pct(bb.spec.w)} · COP ${num(bb.COP, 3)}</span></div>` : '') + `</div>`;
   // the triangle of the best triple: corners main (top), partner 1 (left), partner 2 (right)
-  const ids = best.spec.ids.join('|'), tri = mr.filter(r => r.spec.ids.join('|') === ids);
+  const ids = best.spec.ids.join('|'), [A, B, C] = best.spec.ids, eid = B + '|' + C;
+  const tri = mr.filter(r => r.spec.ids.join('|') === ids || r.spec.ids.join('|') === eid);
   const W = 520, H = 470, P = [[W / 2, 40], [60, 420], [W - 60, 420]];
   const xy = (w: number[]) => [0, 1].map(k => w[0] * P[0][k] + w[1] * P[1][k] + w[2] * P[2][k]);
-  // COP at the nodes of the 10 % lattice: the triples, the binary mixtures of the main component on two edges and
-  // the pure fluids at the corners (the edge of the two partners without the main component is not calculated)
-  const [A, B, C] = best.spec.ids, node = new Map<string, number>(), nk = (a: number, b: number) => a + ',' + b;
-  const put = (w: number[], c: number) => { const a = Math.round(w[0] * 10), b = Math.round(w[1] * 10); if (Math.abs(w[0] * 10 - a) < 1e-6 && Math.abs(w[1] * 10 - b) < 1e-6) node.set(nk(a, b), c); };
-  for (const r of rows) {
+  const w3 = (r: SelRow) => (r.spec.ids.length === 3 ? r.spec.w : [0, r.spec.w[0], r.spec.w[1]]);
+  // COP at the nodes of the 10 % lattice: the triples, the binary mixtures on the three sides (main with each partner
+  // from stage 1, the two partners from stage 2) and the pure fluids at the corners
+  const node = new Map<string, number>(), nk = (a: number, b: number) => a + ',' + b;
+  const put = (w: number[], v: number) => { const a = Math.round(w[0] * 10), b = Math.round(w[1] * 10); if (Math.abs(w[0] * 10 - a) < 1e-6 && Math.abs(w[1] * 10 - b) < 1e-6) node.set(nk(a, b), v); };
+  for (const r of mr) {
     if (!good(r)) continue;
     const id = r.spec.ids, w = r.spec.w;
     if (id.join('|') === ids) put(w, r.COP);
     else if (id.length === 2 && id[0] === A && id[1] === B) put([w[0], w[1], 0], r.COP);
     else if (id.length === 2 && id[0] === A && id[1] === C) put([w[0], 0, w[1]], r.COP);
+    else if (id.length === 2 && id[0] === B && id[1] === C) put([0, w[0], w[1]], r.COP);
     else if (id.length === 1) { const k = [A, B, C].indexOf(id[0]); if (k >= 0) put([0, 1, 2].map(j => (j === k ? 1 : 0)), r.COP); }
   }
   const cops = [...node.values(), ...tri.filter(good).map(r => r.COP)], cmin = Math.min(...cops), cmax = Math.max(...cops);
-  const hue = (c: number) => { const q = (c - cmin) / (cmax - cmin || 1); return [200 - 160 * q, 0.6, (82 - 42 * q) / 100]; };
-  const col = (c: number) => { const [h, s2, l] = hue(c); return `hsl(${h} ${s2 * 100}% ${l * 100}%)`; };
+  const hue = (v: number) => { const q = (v - cmin) / (cmax - cmin || 1); return [200 - 160 * q, 0.6, (82 - 42 * q) / 100]; };
+  const col = (v: number) => { const [hh, s2, l] = hue(v); return `hsl(${hh} ${s2 * 100}% ${l * 100}%)`; };
   let svg = `<svg viewBox="0 0 ${W} ${H}" class="tri" role="img">` + triFill(node, hue, xy, W, H)
-    + `<polygon points="${P.map(p => p.join(',')).join(' ')}" fill="none" stroke="var(--line)" stroke-width="1.5"/>`;
+    + `<polygon points="${P.map(q => q.join(',')).join(' ')}" fill="none" stroke="var(--line)" stroke-width="1.5"/>`;
   for (let k = 1; k < 10; k++) {
     const a = k / 10;
     for (const [u, v] of [[[a, 1 - a, 0], [a, 0, 1 - a]], [[1 - a, a, 0], [0, a, 1 - a]], [[1 - a, 0, a], [0, 1 - a, a]]]) { const p = xy(u), q = xy(v); svg += `<line x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}" stroke="rgba(255,255,255,.35)" stroke-width=".6"/>`; }
   }
   // the calculated compositions: invisible targets with their COP on hover, a cross where there is no solution
   for (const r of tri) {
-    const [x, y] = xy(r.spec.w);
+    const [x, y] = xy(w3(r));
     svg += good(r) ? `<circle cx="${x}" cy="${y}" r="9" fill="transparent"><title>${esc(r.name)} · COP ${num(r.COP, 3)}</title></circle>` : `<text x="${x}" y="${y + 4}" text-anchor="middle" class="tx"><title>${esc(r.name)} · ${esc(selWhy(r))}</title>×</text>`;
   }
   { const [x, y] = xy(best.spec.w); svg += `<circle cx="${x}" cy="${y}" r="9" fill="none" stroke="var(--ink)" stroke-width="2.5"/><circle cx="${x}" cy="${y}" r="2.5" fill="var(--ink)"/><text x="${x + 13}" y="${y - 10}" class="tbv">${num(best.COP, 3)}</text>`; }
   svg += `<text x="${P[0][0]}" y="${P[0][1] - 14}" text-anchor="middle" class="tc">${esc(A)} 100 %</text><text x="${P[1][0] - 6}" y="${P[1][1] + 26}" class="tc">${esc(B)} 100 %</text><text x="${P[2][0] + 6}" y="${P[2][1] + 26}" text-anchor="end" class="tc">${esc(C)} 100 %</text></svg>`;
-  const leg = `<div class="tleg"><span>${num(cmin, 2)}</span><i style="background:linear-gradient(90deg, ${col(cmin)}, ${col((cmin + cmax) / 2)}, ${col(cmax)})"></i><span>${num(cmax, 2)}</span><span class="muted">${t('sel.tleg')}</span></div>`;
+  // results of a search made before the side of the two partners was calculated: say why that band is blank
+  const noEdge = !mr.some(r => r.spec.ids.join('|') === eid);
+  const leg = `<div class="tleg"><span>${num(cmin, 2)}</span><i style="background:linear-gradient(90deg, ${col(cmin)}, ${col((cmin + cmax) / 2)}, ${col(cmax)})"></i><span>${num(cmax, 2)}</span><span class="muted">${t('sel.tleg')}${noEdge ? ' · ' + t('sel.tleg0') : ''}</span></div>`;
   // the best of every triple
   const trip: { name: string; r?: SelRow }[] = [];
   for (let i = 0; i < S.partners.length; i++) for (let j = i + 1; j < S.partners.length; j++) {
@@ -859,12 +888,26 @@ function ternBlock(o: SelOpts, rows0: SelRow[], ranked: SelRow[]): string {
     trip.push({ name: `${o.main} / ${S.partners[i]} / ${S.partners[j]}`, r: mr.filter(r => good(r) && r.spec.ids.join('|') === id).sort((a, b) => b.COP - a.COP)[0] });
   }
   trip.sort((a, b) => (b.r?.COP ?? 0) - (a.r?.COP ?? 0));
-  const lo = (pure?.COP ?? Math.min(...trip.map(p => p.r?.COP ?? Infinity))) * 0.98, hi = Math.max(best.COP, ...trip.map(p => p.r?.COP ?? 0));
-  const bar = (c: number) => `<div class="tb"><i style="width:${Math.max(3, (c - lo) / (hi - lo || 1) * 100)}%"></i></div>`;
+  const lo = (pure?.COP ?? Math.min(...trip.map(q => q.r?.COP ?? Infinity))) * 0.98, hi = Math.max(best.COP, ...trip.map(q => q.r?.COP ?? 0));
+  const bar = (v: number) => `<div class="tb"><i style="width:${Math.max(3, (v - lo) / (hi - lo || 1) * 100)}%"></i></div>`;
   const line = (cls: string, name: string, r?: SelRow, w = true) => `<div class="trow ${cls}"><span class="tn">${esc(name)}</span>${r ? bar(r.COP) : '<div class="tb"></div>'}<span class="tvl">${r ? num(r.COP, 3) : '—'}</span><span class="muted">${r && w ? pct(r.spec.w) : ''}</span></div>`;
   const list = (pure ? line('ref', `${o.main} (${t('sel.pure1')})`, pure, false) : '') + (bb ? line('ref', `${t('sel.vbin')} ${bb.spec.ids.join('/')}`, bb) : '')
-    + trip.map(p => line(p.r && p.r.spec.ids.join('|') === ids ? 'cur' : '', p.name, p.r)).join('');
+    + trip.map(q => line(q.r && q.r.spec.ids.join('|') === ids ? 'cur' : '', q.name, q.r)).join('');
   return h + `<div class="tgrid"><div class="card"><h3>${t('sel.tri')}: ${esc(best.spec.ids.join(' / '))}</h3>${svg}${leg}</div><div class="card"><h3>${t('sel.trips')}</h3>${list}<p class="muted small">${t('sel.tripn')}</p></div></div>`;
+}
+/** the results of one scheme: its stages, its best picks and (ternary, one fluid) its composition triangle; with
+ *  several schemes each in a block of its own, open unless the user folded it */
+function schBlock(o: SelOpts, rows0: SelRow[], c: CycleType, multi: boolean): string {
+  const rows = rows0.filter(r => (r.cyc ?? 'single') === c), ranked = rank(rows, { k: 'COP', desc: true });
+  const body = (c === 'cascade' ? casStagesHtml(o, rows0) : plainStages(o, rows, c)) + selBest(ranked) + (tern(o) && c !== 'cascade' ? ternPart(o, rows, c) : '');
+  if (!multi) return body;
+  const top = ranked.find(r => r.pass), g = 'sel.sch.' + c;
+  return `<details class="schb" data-g="${g}"${st.open[g] === false ? '' : ' open'}><summary><h3>${t('cyc.' + c)}</h3>${top ? `<span class="muted small">COP ${num(top.COP, 3)} · ${esc(top.name)}</span>` : ''}</summary>${body}</details>`;
+}
+/** the results of a search: the best over all schemes (several schemes), then every scheme */
+function selBlocks(o: SelOpts, rows: SelRow[], ranked: SelRow[]): string {
+  const cs = selCycs(o), multi = cs.length > 1;
+  return (multi ? `<h3 class="tsch">${t('sel.ball')}</h3>` + selBest(ranked) : '') + cs.map(c => schBlock(o, rows, c, multi)).join('');
 }
 /** the search page: conditions, filters, start, best picks, chart, table */
 function selPage(): string {
@@ -879,7 +922,7 @@ function selPage(): string {
     + `<div class="card"><h3>${t('sel.f.var')}</h3><div class="seg vsel" role="group">${(['pure', 'bin', 'tern'] as const).map(v => `<button type="button" data-selv="${v}" aria-pressed="${v === vk}">${t('sel.v.' + v)}</button>`).join('')}</div>`
     + `<div class="serc"><label>${t('sel.main')}<select data-selk="main"${o.mix ? '' : ' disabled'}>${opts}</select></label>`
     + `<label>${t('sel.np')}<input type="number" data-selk="np" min="2" max="8" step="1" value="${npOf(o)}"${tern(o) ? '' : ' disabled'} class="npin"></label></div>`
-    + (tern(o) ? `<p class="muted small vplan">${t('sel.tplan').replace('{b}', String(candidates(o).length)).replace('{p}', String(npOf(o))).replace('{t}', String(n - candidates(o).length - 8))}</p>` : '') + `</div>`
+    + (tern(o) ? `<p class="muted small vplan">${t('sel.tplan').replace('{b}', String(candidates(o).length)).replace('{p}', String(npOf(o))).replace('{t}', String(npOf(o) * (npOf(o) - 1) / 2 * 36)).replace('{e}', String(npOf(o) * (npOf(o) - 1) / 2 * 9))}</p>` : '') + `</div>`
     + `<div class="card"><h3>${t('sel.f.lim')}</h3><div class="serc"><label>${t('sel.pemin')}, ${t('u.bar')}<input type="number" data-selk="peMin" min="0" max="50" step="0.1" value="${o.peMin}"></label>`
     + `<label>${t('sel.gwp')} ≤<input type="number" data-selk="gwpMax" min="0" step="1" placeholder="${t('sel.nolim')}" value="${o.gwpMax ?? ''}"></label>`
     + `</div><div class="serc kindc"><label class="chkl"><input type="checkbox" data-selk="hc"${o.hc ? ' checked' : ''}> ${t('sel.hc')}</label><label class="chkl"><input type="checkbox" data-selk="syn"${o.syn ? ' checked' : ''}> ${t('sel.syn')}</label></div></div>`
@@ -890,7 +933,7 @@ function selPage(): string {
   if (R.running || R.stopped) h += `<div class="selprog"><progress max="${R.n}" value="${R.rows.length}"></progress><span>${R.rows.length} / ${R.n}${R.running ? ' · ' + esc(R.lastName) : ' · ' + t('sel.stopped')}</span></div>`;
   if (R.key !== selKey() && !R.running) h += `<p class="note warnc">${t('sel.stale')}</p>`;
   const ranked = rank(R.rows, { k: 'COP', desc: true });
-  h += (tern(R.opts) && selCycs(R.opts).some(c => c !== 'cascade') ? ternBlock(R.opts, R.rows, ranked) : selBest(ranked)) + selChart(ranked) + `<div class="card"><h3>${t('sel.all')}</h3>` + selTable() + '</div>';
+  h += selBlocks(R.opts, R.rows, ranked) + selChart(ranked) + `<div class="card"><h3>${t('sel.all')}</h3>` + selTable() + '</div>';
   return h + `<p class="note">${t('sel.note')}${selCycs(o).length > 1 ? ' ' + t('sel.cycn') : ''}</p>`;
 }
 function selTable(): string {
@@ -908,11 +951,11 @@ function selTable(): string {
     const no = x.pass ? String(++n) : '', cur = (x.cyc ?? 'single') === st.inp.cyc && JSON.stringify(normSpec(x.spec)) === JSON.stringify(normSpec(st.inp.fluid))
       && (!x.specL || JSON.stringify(normSpec(x.specL)) === JSON.stringify(normSpec(st.inp.fluidL)));
     h += `<tr class="${x.pass ? '' : 'dim'}${cur ? ' cur' : ''}"><th>${no}</th><td>${esc(x.name)}${x.bip ? ` <span class="muted" title="${esc(t('w.bipest'))}">≈</span>` : ''}</td>${mc ? `<td class="cyc">${t('sel.c.' + (x.cyc ?? 'single'))}</td>` : ''}<td${x.est ? ` title="${t('sel.est')}"` : ''}>${x.cls}${x.est ? '*' : ''}</td><td>${num(x.gwp, 0)}</td>`
-      + (x.ok ? `<td${x.rough ? ` class="rough" title="${esc(t('sel.rough'))}"` : ''}>${num(x.COP, 3)}<span class="cbar" style="width:${bw(x.COP).toFixed(1)}px"></span></td><td>${num(x.etaEx, 3)}</td><td>${num(x.pc / 1e5, 1)}</td><td>${num(x.pe / 1e5, 2)}</td><td>${num(x.pc / x.pe, 2)}</td><td>${num(x.T2, 1)}</td><td>${num(x.vs, 3)}</td>`
+      + (x.ok ? `<td${x.rough ? ` class="rough" title="${esc(t('sel.rough'))}"` : ''}>${num(x.COP, 3)}<span class="cbar" style="width:${bw(x.COP).toFixed(1)}px"></span></td><td>${num(x.etaEx, 3)}</td><td>${num(x.pc / 1e5, 1)}</td><td>${num(x.pe / 1e5, 2)}</td><td>${num(x.pc / x.pe, 2)}</td><td${x.T2 > st.inp.TdMax ? ` class="notd" title="${esc(t('sel.notd'))}"` : ''}>${num(x.T2, 1)}${x.T2 > st.inp.TdMax ? '*' : ''}</td><td>${num(x.vs, 3)}</td>`
         : '<td>—</td><td></td><td></td><td></td><td></td><td></td><td></td>')
       + `<td class="why">${esc(selWhy(x))}</td><td>${x.ok ? `<button type="button" class="lnk" data-take="${i}">${t('sel.take')}</button>` : ''}</td></tr>`;
   });
-  return h + '</tbody></table></div>' + (rows.some(x => x.rough) ? `<p class="muted small">${t('sel.roughn')}</p>` : '') + (rows.some(x => x.cyc === 'cascade') ? `<p class="muted small">${t('sel.casn')}</p>` : '');
+  return h + '</tbody></table></div>' + (rows.some(x => x.rough) ? `<p class="muted small">${t('sel.roughn')}</p>` : '') + (rows.some(x => x.cyc === 'cascade') ? `<p class="muted small">${t('sel.casn')}</p>` : '') + (rows.some(x => x.ok && x.T2 > st.inp.TdMax) ? `<p class="muted small">* ${t('sel.notd')}</p>` : '');
 }
 /** ranked rows of the search for the report, if it was made for the current conditions */
 function selForReport(): SelRow[] | null {
@@ -1364,6 +1407,8 @@ function boot(): void {
       $('flbox-fluid').innerHTML = fluidBox('fluid');
       const fl = document.getElementById('flbox-fluidL'); if (fl) fl.innerHTML = fluidBox('fluidL');
       st.inp.cyc = x.cyc ?? 'single'; st.inp.pMode = 'opt'; if (x.cyc === 'cascade') st.inp.pLMode = 'opt';
+      // ammonia runs in the search without the discharge temperature limit: raise the limit so that the calculation gives it
+      if (x.ok && x.T2 > st.inp.TdMax) st.inp.TdMax = Math.ceil(x.T2 / 10) * 10 + 10;
       st.mode = 'calc'; st.tab = 'scheme'; refreshRail(); changed(); pane();
     }
     else if (d.mode) { st.mode = d.mode as 'calc' | 'sel'; save(); refreshRail(); if (st.mode === 'calc') pane(); window.scrollTo(0, 0); }

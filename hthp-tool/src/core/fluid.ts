@@ -12,14 +12,15 @@ export const CLASSES: SafetyClass[] = ['A1', 'A2L', 'A2', 'A3', 'B1', 'B2L'];
 const FLAM: Record<SafetyClass, number> = { A1: 1, B1: 1, A2L: 2, B2L: 2, A2: 3, A3: 4 };
 /** cls: ASHRAE 34 safety class (est: an estimate, no class assigned yet); gwp: GWP 100 years (IPCC AR4, the basis of
  *  the EU F-gas regulation; HFO and HC < 10); hc: hydrocarbon; nat: another natural refrigerant; nomix: not offered in mixtures (ammonia only
- *  pure; CoolProp also hangs on propane/ammonia) */
-export interface FluidDef { id: string; cp: string; cls: SafetyClass; gwp: number; hc?: boolean; est?: boolean; nomix?: boolean; nat?: boolean }
+ *  pure; CoolProp also hangs on propane/ammonia); noTd: the refrigerant search does not hold it to the discharge
+ *  temperature limit (ammonia: its machines cool the discharge and the oil) */
+export interface FluidDef { id: string; cp: string; cls: SafetyClass; gwp: number; hc?: boolean; est?: boolean; nomix?: boolean; nat?: boolean; noTd?: boolean }
 /** refrigerants offered in the interface (ASHRAE number -> CoolProp name) */
 export const FLUIDS: FluidDef[] = [
   { id: 'R290', cp: 'Propane', cls: 'A3', gwp: 3, hc: true }, { id: 'R1270', cp: 'Propylene', cls: 'A3', gwp: 2, hc: true },
   { id: 'R600', cp: 'n-Butane', cls: 'A3', gwp: 4, hc: true }, { id: 'R600a', cp: 'IsoButane', cls: 'A3', gwp: 3, hc: true },
   { id: 'R601', cp: 'n-Pentane', cls: 'A3', gwp: 5, hc: true }, { id: 'R601a', cp: 'Isopentane', cls: 'A3', gwp: 5, hc: true },
-  { id: 'R717', cp: 'Ammonia', cls: 'B2L', gwp: 0, nomix: true, nat: true }, { id: 'R744', cp: 'CarbonDioxide', cls: 'A1', gwp: 1, nat: true },
+  { id: 'R717', cp: 'Ammonia', cls: 'B2L', gwp: 0, nomix: true, nat: true, noTd: true }, { id: 'R744', cp: 'CarbonDioxide', cls: 'A1', gwp: 1, nat: true },
   { id: 'R134a', cp: 'R134a', cls: 'A1', gwp: 1430 }, { id: 'R152a', cp: 'R152A', cls: 'A2', gwp: 124 },
   { id: 'R32', cp: 'R32', cls: 'A2L', gwp: 675 }, { id: 'R245fa', cp: 'R245fa', cls: 'B1', gwp: 1030 },
   { id: 'R365mfc', cp: 'R365MFC', cls: 'A2', gwp: 794, est: true },

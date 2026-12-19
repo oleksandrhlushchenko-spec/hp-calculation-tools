@@ -51,7 +51,9 @@ export function candidates(o: SelOpts): FluidSpec[] {
 }
 // ------------------------------------------------------------------ ternary mixtures
 // Stage 1: the pure fluids and the binary mixtures (candidates). Stage 2: the np partners whose best binary mixture
-// with the main component has the highest COP; every triple main + two of them on a 10 % grid, each at least 10 %.
+// with the main component has the highest COP; every triple main + two of them on a 10 % grid, each at least 10 %,
+// and (single-stage cycle and chains) the binary mixtures of every two partners, the side of the triangle without the
+// main component.
 // Stage 3: the best triple refined on a 5 % grid (its 8 neighbours). Every stage follows from the rows of the one
 // before, so the list can be rebuilt from the rows alone (the worker is restarted after a stuck candidate).
 export const tern = (o: SelOpts) => !!(o.mix && o.tern);
@@ -95,6 +97,15 @@ function ternGrid(o: SelOpts, ps: string[]): FluidSpec[] {
     for (let a = 1; a <= 8; a++) for (let b = 1; a + b <= 9; b++) { const s = { ids: [o.main, ps[i], ps[j]], w: [a / 10, b / 10, (10 - a - b) / 10] }; if (ok(s)) out.push(s); }
   return out;
 }
+/** the binary mixtures of two partners on the 10 % grid: the side of the composition triangle without the main
+ *  component, so that the triangle of a triple is calculated over the whole of it (the optimum can lie next to that
+ *  side: R1270 / R600 / R600a 5/85/10) */
+function ternEdge(o: SelOpts, ps: string[]): FluidSpec[] {
+  const ok = filt(o), out: FluidSpec[] = [];
+  for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++)
+    for (let a = 1; a <= 9; a++) { const s = { ids: [ps[i], ps[j]], w: [a / 10, (10 - a) / 10] }; if (ok(s)) out.push(s); }
+  return out;
+}
 function refine(o: SelOpts, rows: SelRow[], done: Set<string>): FluidSpec[] {
   const b0 = rows.filter(r => good(r) && r.spec.ids.length === 3).sort((a, b) => b.COP - a.COP)[0];
   if (!b0) return [];
@@ -113,7 +124,7 @@ function plainList(o: SelOpts, cyc: CycleType, rows: SelRow[]): { list: SelSpec[
   let list = candidates(o).map(mk(cyc, 'b'));
   if (ofSt(rows, 'b').length < list.length) return { list, done: false };
   if (tern(o)) {
-    const grid = ternGrid(o, partners(o, ofSt(rows, 'b'))).map(mk(cyc, 't'));
+    const ps = partners(o, ofSt(rows, 'b')), grid = [...ternGrid(o, ps), ...ternEdge(o, ps)].map(mk(cyc, 't'));
     list = list.concat(grid);
     if (grid.length) {
       if (ofSt(rows, 't').length < grid.length) return { list, done: false };
@@ -252,13 +263,14 @@ export function selList(o: SelOpts, rows: SelRow[]): SelSpec[] {
 /** the expected number of jobs before the stages have shown their lists */
 export function selCount(o: SelOpts): number {
   const n = candidates(o).length, p = npOf(o), nt = tern(o) ? p * (p - 1) / 2 * 36 : 0;
-  return selCycs(o).reduce((s, c) => s + (c === 'cascade' ? 2 * n + Math.ceil(n / 5) + 2 * nt + Math.ceil(nt / 5) + CAS_TOP + CAS_EX : n + (tern(o) ? nt + 8 : 0) + (o.mix ? EXACT_TOP : 0)), 0);
+  const ne = tern(o) ? p * (p - 1) / 2 * 9 : 0;
+  return selCycs(o).reduce((s, c) => s + (c === 'cascade' ? 2 * n + Math.ceil(n / 5) + 2 * nt + Math.ceil(nt / 5) + CAS_TOP + CAS_EX : n + (tern(o) ? nt + ne + 8 : 0) + (o.mix ? EXACT_TOP : 0)), 0);
 }
 /** what each stage of one scheme with one fluid holds so far */
 export function selStages(o: SelOpts, rows0: SelRow[], cyc: CycleType = 'single'): SelStages {
   const rows = rows0.filter(r => (r.cyc ?? 'single') === cyc);
   const nb = candidates(o).length, b = ofSt(rows, 'b'), ps = b.length >= nb ? partners(o, b) : [];
-  const nt = ps.length ? ternGrid(o, ps).length : 0;
+  const nt = ps.length ? ternGrid(o, ps).length + ternEdge(o, ps).length : 0;
   const ne = ofSt(rows, 'e').length;
   const t = mergeRows(ofSt(rows, 't', 'r', 'e')).filter(r => good(r) && r.spec.ids.length === 3).sort((a, b) => b.COP - a.COP);
   return { nb, partners: ps, nt, nr: ofSt(rows, 'r').length, ne, best: t[0] };
@@ -294,7 +306,7 @@ export function evalCandidate(inp: Inputs, j: SelSpec, peMin: number): SelRow {
   if (isTabSt(b.st)) {
     // a table of one circuit of a cascade: its result is the table (its best COP for the stage display)
     const H = b.st!.endsWith('H'), only = b.st === 'RH' || b.st === 'rH' ? CAS_REST : H ? CAS_FIRST : undefined;
-    const tab = casTable({ ...inp, pRound: 0, pMode: 'opt', cmpMode: 'eta' }, H ? 'H' : 'L', spec, limOf(j), only);
+    const tab = casTable({ ...inp, pRound: 0, pMode: 'opt', cmpMode: 'eta', selNoTd: true }, H ? 'H' : 'L', spec, limOf(j), only);
     if (tab.some(x => x === 'sel.slowmix')) clearFluids();
     const ok = tab.filter((x): x is CasPt => typeof x !== 'string');
     return { ...b, ok: ok.length > 0, pass: ok.length > 0, err: ok.length ? undefined : tab.find(x => x !== CAS_SKIP) as string ?? 'err.casL', COP: ok.length ? Math.max(...ok.map(x => x.COP)) : NaN,
@@ -304,7 +316,7 @@ export function evalCandidate(inp: Inputs, j: SelSpec, peMin: number): SelRow {
   let s;
   timeLimit(limOf(j));
   try {
-    s = solve({ ...inp, cyc, fluid: spec, ...(j.L ? { fluidL: j.L } : {}), pMode: 'opt', pLMode: 'opt', cmpMode: 'eta', selRough: !!b.rough,
+    s = solve({ ...inp, cyc, fluid: spec, ...(j.L ? { fluidL: j.L } : {}), pMode: 'opt', pLMode: 'opt', cmpMode: 'eta', selRough: !!b.rough, selNoTd: true,
       pRound: cyc === 'cascade' && b.rough ? 1000 : 0 });
   } catch (e) { s = String((e as Error)?.message ?? e); }
   finally { timeLimit(Infinity); }
@@ -353,4 +365,29 @@ export async function evalSafe(inp: Inputs, spec: SelSpec, peMin: number): Promi
   row = evalCandidate(inp, spec, peMin);
   if (!cpHealthy()) { row = { ...row, ok: false, pass: false, err: 'sel.cpfail', COP: NaN }; await reloadCP(); }
   return row;
+}
+
+/** what each stage of the cascade holds so far: n candidates (tables: 2 n, low and high circuit), the second pass of
+ *  the high tables, the partners and ternary tables, the cascades of the leading pairs and their exact runs; a stage's
+ *  total is known once the stage before it is complete (undefined until then) */
+export interface CasStages { n: number; tab: number; nRH?: number; rh: number; pL: string[]; pH: string[]; nt?: number; t: number; nrH?: number; rH: number; nc?: number; c: number; ne?: number; e: number; best?: SelRow }
+export function casStages(o: SelOpts, rows0: SelRow[]): CasStages {
+  const rows = rows0.filter(r => r.cyc === 'cascade'), n = candidates(o).length;
+  const S: CasStages = { n, tab: ofSt(rows, 'TL', 'TH').length, rh: ofSt(rows, 'RH').length, pL: [], pH: [], t: ofSt(rows, 'tL', 'tH').length, rH: ofSt(rows, 'rH').length, c: ofSt(rows, 'c').length, e: ofSt(rows, 'e').length };
+  S.best = mergeRows(ofSt(rows, 'c', 'e')).filter(good).sort((a, b) => b.COP - a.COP)[0];
+  if (S.tab < 2 * n) return S;
+  S.nRH = casRefine(o, ofSt(rows, 'TL', 'TH'), 'TH').length;
+  if (S.rh < S.nRH) return S;
+  if (tern(o)) {
+    const bin = ofSt(rows, 'TL', 'TH', 'RH');
+    S.pL = casPartners(o, bin, 'L'); S.pH = casPartners(o, bin, 'H');
+    S.nt = ternGrid(o, S.pL).length + ternGrid(o, S.pH).length;
+    if (S.t < S.nt) return S;
+    S.nrH = casRefine(o, ofSt(rows, 'TL', 'TH', 'RH', 'tL', 'tH'), 'tH').length;
+    if (S.rH < S.nrH) return S;
+  }
+  S.nc = casPairs(o, rows).length;
+  if (S.c < S.nc) return S;
+  S.ne = Math.min(CAS_EX, ofSt(rows, 'c').filter(good).length);
+  return S;
 }
