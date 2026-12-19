@@ -63,6 +63,25 @@ const STEP = 10;
 const budget = { until: Infinity, hit: false };
 export function timeLimit(ms: number): void { if (Number.isFinite(ms)) { budget.until = Date.now() + ms; budget.hit = false; } else budget.until = Infinity; }
 export const timeLimitHit = () => budget.hit;
+/** step to which the pressure of an isobar is rounded, Pa (0: exact): fewer distinct isobars where an optimizer tries
+ *  many close pressures. Cascade of mixtures: 100 Pa about 10 % faster, COP within 5e-5; 1 kPa about half the time,
+ *  COP within 0.03 %. A single cycle of a mixture is hardly faster, and at 1 kPa its optimum may move (R290/R601 90/10:
+ *  COP −0.12 %) */
+let isoRound = 0;
+export const setIsoRound = (q: number) => { isoRound = Number.isFinite(q) && q > 0 ? q : 0; };
+/** isobars built again on a fresh CoolProp state (rebuilt) and those still missing a part after it (gap) */
+export const isoStat = { rebuilt: 0, gap: 0 };
+/** an isobar with a saturation that lacks a node within 1.5 K above the dew or below the bubble temperature (inside its
+ *  temperature range) */
+function isoGap(I: Isobar, Tlo: number, Thi: number): boolean {
+  const T = I.T, n = T.length, s = I.sat;
+  if (n < 2) return true;
+  if (!s) return false;
+  const near = (a: number, b: number) => { for (let k = 0; k < n; k++) if (T[k] >= a && T[k] <= b) return true; return false; };
+  if (s.Td + 1.5 < Thi && !near(s.Td + 1e-3, s.Td + 1.5)) return true;
+  if (s.Tb - 1.5 > Tlo && !near(s.Tb - 1.5, s.Tb - 1e-3)) return true;
+  return false;
+}
 export class Isobar {
   constructor(public p: number, public h: Float64Array, public T: Float64Array, public s: Float64Array, public d: Float64Array,
     public dTdh: Float64Array, public sat: Sat | null) {}
@@ -170,7 +189,7 @@ export const phStat = { runs: 0, drop: 0, mism: 0 };
 
 export class Fluid {
   readonly spec: FluidSpec; readonly name: string; readonly pure: boolean;
-  readonly AS: CPState;
+  AS: CPState;
   readonly Tc: number; readonly pc: number;        // critical point, K / Pa (NaN when the mixture solver fails)
   readonly Tlo: number; readonly Thi: number;      // range of the tables, K
   private isoC = new Map<string, Isobar>();
@@ -192,7 +211,7 @@ export class Fluid {
       if (!/binary pair/i.test(m) || !estimatePairs(names)) throw new FluidError(m);
       try { AS = make(); } catch (e2) { throw new FluidError(cpErr(e2)); }
     }
-    this.AS = AS;
+    this.AS = AS; this.make = make;
     this.bipEst = !this.pure && names.some((a, k) => names.slice(k + 1).some(b => EST.has(pairKey(a, b))));
     let Tc = NaN, pc = NaN;
     try { Tc = this.AS.T_critical(); pc = this.AS.p_critical(); } catch { /* mixture critical point not found */ }
@@ -293,6 +312,7 @@ export class Fluid {
   }
   /** the isobar at p. `Tcap` (K) limits it to the low-temperature part (evaporator), which is much cheaper */
   iso(p: number, Tcap?: number): Isobar {
+    if (isoRound > 0) p = Math.max(isoRound, Math.round(p / isoRound) * isoRound);
     const cap = Tcap === undefined ? this.Thi : Math.min(this.Thi, Math.ceil(Tcap / 5) * 5 + 5);
     const key = Math.round(p) + '|' + cap;
     let r = this.isoC.get(key);
@@ -334,7 +354,23 @@ export class Fluid {
     }
     return out;
   }
+  /** a new AbstractState of the fluid (a mixture flash may fail after some earlier states and work on a fresh one) */
+  private make: () => CPState;
   private build(p: number, Thi: number): Isobar {
+    const I = this.build0(p, Thi);
+    if (isoGap(I, this.Tlo, Thi)) {
+      // the isobar misses its saturation states or the single phase just beside them: some mixtures fail flashes there
+      // only after certain earlier states of the same AbstractState (R290/R134a 90/10 at 8.6613 bar lost 20-42 C and
+      // with them the evaporator outlet); built again on a fresh state, which is kept
+      try { const A = this.make(); try { (this.AS as unknown as { delete?: () => void }).delete?.(); } catch { /* ignore */ } this.AS = A; } catch { return I; }
+      isoStat.rebuilt++;
+      const J = this.build0(p, Thi);
+      if (!isoGap(J, this.Tlo, Thi)) return J;
+      isoStat.gap++;
+    }
+    return I;
+  }
+  private build0(p: number, Thi: number): Isobar {
     const sat = this.sat(p);
     type N = { T: number; h: number; s: number; d: number; c: number };
     const one = (T: number): N | null => { const q = this.pT(p, T); return q && Number.isFinite(q.cp) && q.cp > 0 && Number.isFinite(q.h) ? { T, h: q.h, s: q.s, d: q.d, c: q.cp } : null; };

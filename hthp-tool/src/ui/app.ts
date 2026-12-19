@@ -1,12 +1,12 @@
 // Application shell: input rail, KPI strip, tabs. Every change of an input is sent to the calculation worker
 // (CoolProp in WebAssembly); the page shows the latest answer.
-import { DEFAULTS, cmpOn, type Inputs, type Result, type CycleType, type CmpRow } from '../core/cycle';
+import { DEFAULTS, cmpOn, setPar, evalPar, NeedBatch, type Inputs, type Result, type CycleType, type CmpRow } from '../core/cycle';
 import { CMP_KINDS, CMP_SRC, CMPS, cmpById, cmpMakers, cmpList, cmpDefault, parseCmpFile, addCmps, clearCmps, cmpFile, type Cmp, type CmpKind, type CmpFile } from '../core/comp';
 import { FLUIDS, onBeat, CLASSES, specName, specSafety, normSpec, type FluidSpec, type SafetyClass } from '../core/fluid';
 import { compute, type CalcOut } from '../core/engine';
 import { heAddr, heGo, heSave, heButtons, heNormUrl } from './he';
 import { initCP, cpReady, cpHealthy, reloadCP } from '../core/cp';
-import { candidates, evalSafe, rank, selList, selCount, selStages, tern, npOf, SEL_DESC, SEL_DEFAULT, type SelKey, type SelOpts, type SelRow, type SelSort } from '../core/select';
+import { candidates, evalSafe, rank, mergeRows, selList, selCount, selStages, tern, npOf, failRow, selCycs, SEL_CYCS, SEL_DESC, SEL_DEFAULT, type SelKey, type SelOpts, type SelRow, type SelSort, type SelSpec } from '../core/select';
 import { t, ts, num, setLang, getLang, type Lang } from './i18n';
 import { plotSize, esc, plot } from './plot';
 import { scheme } from './scheme';
@@ -225,13 +225,15 @@ function shell(): void {
 }
 /** show or hide the groups and fields that depend on the cycle and the modes */
 function refreshRail(): void {
-  const sm = st.mode === 'sel', vi: Inputs = sm ? { ...st.inp, cyc: 'single', pMode: 'opt', cmpMode: 'eta' } : st.inp;
+  // the search: the inputs of every scheme chosen for it (optimum pressures, compressor by its efficiency)
+  const sm = st.mode === 'sel', cs = selCycs(st.sel), vi: Inputs = sm ? { ...st.inp, cyc: cs[0], pMode: 'opt', pLMode: 'opt', cmpMode: 'eta' } : st.inp;
+  const vis = (fn?: (i: Inputs) => boolean) => !fn || (sm ? cs.some(c => fn({ ...vi, cyc: c })) : fn(vi));
   for (const g of GROUPS) {
     const el = document.getElementById('grp-' + g.g.slice(2)); if (!el) continue;
-    el.hidden = (!!g.when && !g.when(vi)) || (sm && (g.g === 'g.cyc' || g.g === 'g.fluid' || g.g === 'g.fluidL'));
+    el.hidden = !vis(g.when) || (sm && (g.g === 'g.cyc' || g.g === 'g.fluid' || g.g === 'g.fluidL'));
     if (g.chk) el.classList.toggle('goff', st.inp[g.chk] !== 'on');
-    if (g.seg) { const sb = document.getElementById('segbox-' + String(g.seg.key)), hid = (!!g.seg.when && !g.seg.when(vi)) || (sm && (g.seg.key === 'pMode' || g.seg.key === 'cmpMode')); if (sb) sb.hidden = hid; const cap = document.getElementById('segcap-' + String(g.seg.key)); if (cap) cap.hidden = hid; }
-    for (const f of g.items) { const fe = document.getElementById('fld-' + f.k); if (fe) fe.hidden = !!f.when && !f.when(vi); const lb = document.getElementById('lb-' + f.k); if (lb) lb.textContent = lbl(f, vi); }
+    if (g.seg) { const sb = document.getElementById('segbox-' + String(g.seg.key)), hid = !vis(g.seg.when) || (sm && (g.seg.key === 'pMode' || g.seg.key === 'cmpMode' || g.seg.key === 'pLMode')); if (sb) sb.hidden = hid; const cap = document.getElementById('segcap-' + String(g.seg.key)); if (cap) cap.hidden = hid; }
+    for (const f of g.items) { const fe = document.getElementById('fld-' + f.k); if (fe) fe.hidden = !vis(f.when); const lb = document.getElementById('lb-' + f.k); if (lb) lb.textContent = lbl(f, vi); }
   }
   const sys = document.querySelector<HTMLElement>('.rail .sysbox'); if (sys) sys.hidden = sm;
   const cb = document.getElementById('cmpbox'); if (cb) { cb.hidden = sm || !mdl(st.inp); if (!cb.hidden) cb.innerHTML = cmpBox(); }
@@ -299,14 +301,34 @@ async function wasmBytes(): Promise<ArrayBuffer> {
 }
 function workerMain(): void {
   const ctx = self as unknown as { onmessage: (e: MessageEvent) => void; postMessage: (m: unknown) => void };
-  let latest: { id: number; inp: Inputs } | null = null, running = false;
+  let latest: { id: number; inp: Inputs; par?: number } | null = null, running = false;
+  // a calculation waiting for a batch of trial pressures from the pool (parallel optimizer, see NeedBatch)
+  let wait: { id: number; res: (d: { res?: [number, unknown][]; fail?: boolean; abort?: boolean }) => void } | null = null;
+  const computeP = async (d: { id: number; inp: Inputs; par?: number }): Promise<CalcOut | { err: string }> => {
+    if (!d.par || d.par < 2) return compute(d.inp);
+    const pre = new Map<string, Map<number, unknown>>();
+    for (let round = 0; round < 500; round++) {
+      let need: NeedBatch | null = null;
+      setPar({ k: d.par, pre });
+      try { return compute(d.inp); } catch (e) { if (e instanceof NeedBatch) need = e; else throw e; } finally { setPar(null); }
+      const nb = need!;
+      const r = await new Promise<{ res?: [number, unknown][]; fail?: boolean; abort?: boolean }>(res => { wait = { id: d.id, res }; ctx.postMessage({ kind: 'batch', id: d.id, key: nb.key, ps: nb.ps, inp: d.inp }); });
+      wait = null;
+      if (r.abort) return { err: 'aborted' };
+      if (r.fail || !r.res) return compute(d.inp);           // no pool for it: the serial optimizer
+      const m = pre.get(nb.key) ?? new Map<number, unknown>(); pre.set(nb.key, m);
+      for (const [p, v] of r.res) m.set(p, v);
+    }
+    return compute(d.inp);
+  };
   const run = async () => {
     if (!latest) { running = false; return; }
     const d = latest; latest = null; running = true;
     ctx.postMessage({ kind: 'work', what: 'calc', id: d.id });
     onBeat(() => ctx.postMessage({ kind: 'beat', id: d.id }));
     let out: CalcOut | { err: string };
-    try { out = compute(d.inp); } catch (e) { out = { err: String((e as Error)?.message ?? e) }; }
+    const t0 = Date.now();
+    try { out = await computeP(d); if ('ms' in out) out.ms = Date.now() - t0; } catch (e) { out = { err: String((e as Error)?.message ?? e) }; }
     // CoolProp broke its memory during the calculation: a new instance of the module and the same calculation once
     // more; only if it breaks again the fluid is reported as one CoolProp cannot compute
     if (!cpHealthy()) {
@@ -325,7 +347,15 @@ function workerMain(): void {
       if (d.db) addCmps(d.db);
       try { await initCP(d.wasm); ctx.postMessage({ kind: 'ready' }); } catch (err) { ctx.postMessage({ kind: 'fail', err: String(err) }); }
     } else if (d.kind === 'db') { clearCmps(); addCmps(d.db); }
-    else if (d.kind === 'calc') { latest = d; if (!running) { running = true; setTimeout(run, 0); } }
+    else if (d.kind === 'calc') { latest = d; if (wait) wait.res({ abort: true }); if (!running) { running = true; setTimeout(run, 0); } }
+    else if (d.kind === 'batchr') { if (wait && wait.id === d.id) wait.res(d); }
+    else if (d.kind === 'par1') {
+      // one trial pressure of a parallel optimizer; a broken CoolProp module: a fresh one and the pressure once more
+      const one = () => { try { return evalPar(d.inp, d.key, d.p); } catch { return 'err.calc'; } };
+      let r = one();
+      if (!cpHealthy()) { await reloadCP(); r = one(); if (!cpHealthy()) { r = 'err.cp'; await reloadCP(); } }
+      ctx.postMessage({ kind: 'par1r', id: d.id, key: d.key, p: d.p, r });
+    }
     else if (d.kind === 'sel') sel.start(d.id, d.inp, d.opts, d.from ?? 0, d.rows ?? []);
     else if (d.kind === 'sel1') { if (d.fresh) await reloadCP(); ctx.postMessage({ kind: 'sel1r', id: d.id, k: d.k, row: await evalSafe(d.inp, d.spec, d.peMin) }); }
     else if (d.kind === 'selstop') sel.stop(d.id);
@@ -334,17 +364,17 @@ function workerMain(): void {
 /** the search of a refrigerant, one candidate per turn of the event loop so that calculations and the stop button
  *  get through between them */
 function selRunner(post: (m: unknown) => void) {
-  let job: { id: number; inp: Inputs; opts: SelOpts; list: ReturnType<typeof candidates>; rows: SelRow[]; k: number; stop: boolean } | null = null;
+  let job: { id: number; inp: Inputs; opts: SelOpts; list: SelSpec[]; rows: SelRow[]; k: number; stop: boolean } | null = null;
   const step = async () => {
     const j = job; if (!j) return;
-    if (j.k >= j.list.length) j.list = selList(j.opts, j.rows);       // the next stage of a ternary search
+    if (j.k >= j.list.length) j.list = selList(j.opts, j.rows);       // the next stage or scheme
     if (j.stop || j.k >= j.list.length) { post({ kind: 'seld', id: j.id, stopped: j.stop }); job = null; return; }
     post({ kind: 'work', what: 'sel', id: j.id, k: j.k });
     const row = await evalSafe(j.inp, j.list[j.k], j.opts.peMin);
     if (job !== j) return;
     j.rows.push(row); j.k++;
     if (j.k >= j.list.length) j.list = selList(j.opts, j.rows);
-    post({ kind: 'selp', id: j.id, k: j.k, n: j.k >= j.list.length && !tern(j.opts) ? j.list.length : Math.max(j.list.length, selCount(j.opts)), row });
+    post({ kind: 'selp', id: j.id, k: j.k, n: j.k >= j.list.length ? j.list.length : Math.max(j.list.length, selCount(j.opts)), row });
     setTimeout(step, 0);
   };
   return {
@@ -382,6 +412,7 @@ async function spawn(): Promise<Worker> {
         if ('err' in d.out) showErr(CP_CRASH.test(d.out.err) ? 'err.cpcrash' : d.out.err); else { last = d.out; lastInp = clone(st.inp); render(); }
       }
       else if (d.kind === 'selp' || d.kind === 'seld') { watch(null); selMsg(d); }
+      else if (d.kind === 'batch') parBatch(d);
     };
     w.onerror = ev => rej(ev);
     w.postMessage({ kind: 'init', wasm, db: cmpFile() }, [wasm]);
@@ -401,6 +432,9 @@ async function startEngine(): Promise<void> {
 // builds isobars: a long one (a cascade of two mixtures) runs on as long as it beats, up to HANG_CALC_MAX_MS, and
 // only HANG_CALC_MS without a beat counts as a hang.
 const HANG_SEL_MS = 30000, HANG_CALC_MS = 90000, HANG_CALC_MAX_MS = 600000;
+/** a job of the search counts as stuck after: a candidate of the single-stage cycle HANG_SEL_MS, a chain, a cascade
+ *  or a table of a cascade circuit (ten points) four times that */
+const hangOf = (j: SelSpec) => ((j.cyc ?? 'single') === 'single' && !j.st?.match(/^[Tt][LH]$/) ? 1 : 4) * HANG_SEL_MS;
 let dog = 0, cur: { what: 'calc' | 'sel'; id: number; k?: number; t0?: number } | null = null, restarting = false;
 function watch(w: { what: 'calc' | 'sel'; id: number; k?: number; t0?: number } | null, beat = false): void {
   clearTimeout(dog); cur = w;
@@ -414,7 +448,7 @@ const CP_CRASH = /memory access|getWasmTableEntry|abort|RuntimeError|unreachable
 let retried = -1;
 async function restart(why: 'hang' | 'stop' | 'crash'): Promise<void> {
   if (!worker || restarting) return;
-  restarting = true; clearTimeout(dog);
+  restarting = true; clearTimeout(dog); parJ = null;
   const was = cur; cur = null;
   worker.terminate(); worker = null; ready = false;
   const calcHung = why === 'hang' && was?.what === 'calc' && was.id === reqId;
@@ -431,7 +465,7 @@ function calc(): void {
     if (!ready) return;
     reqId++; busy = true;
     clearTimeout(busyTimer); busyTimer = window.setTimeout(() => { if (busy) { setStatus('busy', t('st.busy')); stale(true); } }, 250);
-    if (worker) worker.postMessage({ kind: 'calc', id: reqId, inp: st.inp });
+    if (worker) worker.postMessage({ kind: 'calc', id: reqId, inp: st.inp, par: parK() });
     else setTimeout(() => { try { last = compute(st.inp); lastInp = clone(st.inp); busy = false; render(); } catch (e) { busy = false; showErr(String(e)); } }, 20);
   }, 120);
 }
@@ -458,9 +492,9 @@ const selKey = () => JSON.stringify({ ...st.inp, fluid: null, fluidL: null, cyc:
 // the computer and the calculation worker stays free. Candidates are independent; a stage of the ternary search
 // starts when the stage before it is complete (its list follows from those rows). A worker stuck in CoolProp is
 // dropped (its candidate marked) and replaced.
-interface PoolJob { id: number; k: number; spec: FluidSpec; again?: boolean }
-interface PoolW { w: Worker; job: PoolJob | null; dog: number }
-let pool: PoolW[] = [], poolSize = 0, poolIdle = 0, sel: { id: number; list: FluidSpec[]; next: number; out: number; again: PoolJob[] } | null = null, wasmBuf: Promise<ArrayBuffer> | null = null;
+interface PoolJob { id: number; k: number; spec: SelSpec; again?: boolean }
+interface PoolW { w: Worker; job: PoolJob | null; dog: number; pj: { id: number; key: string; p: number } | null }
+let pool: PoolW[] = [], poolSize = 0, poolIdle = 0, sel: { id: number; list: SelSpec[]; next: number; out: number; again: PoolJob[] } | null = null, wasmBuf: Promise<ArrayBuffer> | null = null;
 // The size of the pool: the settings give the most threads and the most memory (automatic: one logical processor
 // left to the page and the calculation, half of the memory the browser reports, which it caps at 8 GB). A worker with
 // CoolProp and its tables takes up to WORKER_MB.
@@ -474,19 +508,20 @@ const poolN = () => Math.max(1, Math.min(perfCores(), Math.floor(perfMem() * 102
 /** fewer threads allowed: the idle workers above the limit stop now, the busy ones when their candidate is done */
 function poolTrim(): void {
   const n = poolN();
-  while (pool.length > n) { const p = pool.find(x => !x.job); if (!p) break; p.w.terminate(); pool = pool.filter(x => x !== p); }
+  while (pool.length > n) { const p = pool.find(x => !x.job && !x.pj); if (!p) break; p.w.terminate(); pool = pool.filter(x => x !== p); }
 }
 async function poolSpawn(): Promise<PoolW | null> {
   if (!SCRIPT_SRC || typeof Worker === 'undefined') return null;
   wasmBuf ??= wasmBytes();
   const wasm = (await wasmBuf).slice(0);
   return new Promise<PoolW | null>(res => {
-    const w = new Worker(URL.createObjectURL(new Blob([SCRIPT_SRC], { type: 'text/javascript' }))), p: PoolW = { w, job: null, dog: 0 };
+    const w = new Worker(URL.createObjectURL(new Blob([SCRIPT_SRC], { type: 'text/javascript' }))), p: PoolW = { w, job: null, dog: 0, pj: null };
     w.onmessage = e => {
       const d = e.data;
       if (d.kind === 'ready') res(p);
       else if (d.kind === 'fail') { w.terminate(); res(null); }
       else if (d.kind === 'sel1r') poolDone(p, d.id, d.row);
+      else if (d.kind === 'par1r') parDone(p, d);
     };
     w.onerror = () => { w.terminate(); res(null); };
     w.postMessage({ kind: 'init', wasm, db: cmpFile() }, [wasm]);
@@ -505,13 +540,13 @@ function poolFeed(): void {
   if (S.next >= S.list.length && !S.out && !S.again.length) {
     // a stage is complete: the next one of a ternary search, or the end
     S.list = selList(R.opts, R.rows);
-    if (R.stopReq || S.next >= S.list.length) { R.running = false; R.stopped = !!R.stopReq; sel = null; poolRest(); selRender(); return; }
+    if (R.stopReq || S.next >= S.list.length) { R.running = false; R.stopped = !!R.stopReq; if (!R.stopReq) R.n = R.rows.length; sel = null; poolRest(); selRender(); return; }
   }
   for (const p of pool) {
-    if (p.job || R.stopReq || (S.next >= S.list.length && !S.again.length)) continue;
+    if (p.job || p.pj || R.stopReq || (S.next >= S.list.length && !S.again.length)) continue;
     const j: PoolJob = S.again.shift() ?? { id: S.id, k: S.next, spec: S.list[S.next++] };
     p.job = j; S.out++;
-    p.dog = window.setTimeout(() => poolHang(p), HANG_SEL_MS);
+    p.dog = window.setTimeout(() => poolHang(p), hangOf(j.spec));
     p.w.postMessage({ kind: 'sel1', id: S.id, k: j.k, spec: j.spec, inp: R.inp, peMin: R.opts.peMin, fresh: !!j.again });
   }
   if (R.stopReq && !S.out) { R.running = false; R.stopped = true; sel = null; poolRest(); selRender(); }
@@ -519,7 +554,7 @@ function poolFeed(): void {
 /** a pool left idle for a minute gives its memory back; the next search starts it again */
 function poolRest(): void {
   clearTimeout(poolIdle);
-  poolIdle = window.setTimeout(() => { if (!sel) { for (const p of pool) p.w.terminate(); pool = []; } }, 60000);
+  poolIdle = window.setTimeout(() => { if (!sel && !parJ) { for (const p of pool) p.w.terminate(); pool = []; } }, 60000);
 }
 function poolDone(p: PoolW, id: number, row: SelRow): void {
   clearTimeout(p.dog);
@@ -527,18 +562,62 @@ function poolDone(p: PoolW, id: number, row: SelRow): void {
   if (!j || !sel || j.id !== sel.id || !selRes || selRes.id !== id) { poolFeed(); return; }
   sel.out--;
   poolTrim();
-  selRes.rows.push(row); selRes.lastName = row.name;
+  selRes.rows.push(row); selRes.lastName = t('sel.c.' + (row.cyc ?? 'single')) + ': ' + row.name;
   const L = sel.list.length;
-  selRes.n = sel.next >= L && !sel.out && !tern(selRes.opts) ? L : Math.max(L, selCount(selRes.opts));
+  selRes.n = Math.max(L, selCount(selRes.opts));
   poolFeed(); selRender();
 }
 function poolHang(p: PoolW): void {
   const j = p.job; p.w.terminate(); pool = pool.filter(x => x !== p);
   // a hang, like a broken module, often comes from the candidates the worker ran before: once more on a fresh worker
   if (j && !j.again && sel && j.id === sel.id) { clearTimeout(p.dog); sel.out--; sel.again.push({ ...j, again: true }); }
-  else if (j) { const q = specSafety(j.spec); poolDone({ ...p, job: j }, j.id, { spec: j.spec, name: specName(j.spec), ok: false, err: 'sel.hang', pass: false, COP: NaN, etaEx: NaN, pc: NaN, pe: NaN, T2: NaN, vs: NaN, eco: false, limited: false, cls: q.cls, gwp: q.gwp, est: q.est }); }
+  else if (j) poolDone({ ...p, job: j }, j.id, failRow(j.spec, 'sel.hang'));
   poolFill();
 }
+// Parallel optimizer of a calculation (see NeedBatch in the core): the calculation worker asks for a batch of trial
+// pressures, the pool evaluates them one per worker, the batch goes back whole. Only for mixtures (a pure fluid is
+// done in a fraction of a second, less than starting the workers takes) and not while a search holds the pool. A stuck
+// worker or a pool that cannot start sends the calculation back to its serial optimizer.
+const HANG_PAR_MS = 90000;
+let parJ: { id: number; key: string; inp: Inputs; ps: number[]; next: number; res: [number, unknown][] } | null = null;
+function parK(): number {
+  const i = st.inp, n = poolN(), mixed = (f: FluidSpec) => f.ids.filter((_, k) => (f.w[k] ?? 0) > 0).length > 1;
+  if (!SCRIPT_SRC || typeof Worker === 'undefined' || sel || n < 2) return 0;
+  if (i.cyc === 'cascade') return mixed(i.fluid) || mixed(i.fluidL) ? n : 0;
+  return i.cyc === 'single' && i.pMode === 'opt' && mixed(i.fluid) ? n : 0;
+}
+function parBatch(d: { id: number; key: string; ps: number[]; inp: Inputs }): void {
+  if (d.id !== reqId || sel) { worker?.postMessage({ kind: 'batchr', id: d.id, abort: d.id !== reqId, fail: true }); return; }
+  parJ = { id: d.id, key: d.key, inp: d.inp, ps: d.ps, next: 0, res: [] };
+  if (cur?.what === 'calc' && cur.id === d.id) watch(cur, true);
+  clearTimeout(poolIdle);
+  while (pool.length + poolSize < poolN()) {
+    poolSize++;
+    void poolSpawn().then(p => { poolSize--; if (p) { pool.push(p); parFeed(); if (sel) poolFeed(); } else if (!pool.length && !poolSize) parFail(); });
+  }
+  parFeed();
+}
+function parFeed(): void {
+  const J = parJ; if (!J) return;
+  for (const p of pool) {
+    if (p.job || p.pj || J.next >= J.ps.length) continue;
+    const pj = { id: J.id, key: J.key, p: J.ps[J.next++] };
+    p.pj = pj; p.dog = window.setTimeout(() => parHang(p), HANG_PAR_MS);
+    p.w.postMessage({ kind: 'par1', id: pj.id, key: pj.key, p: pj.p, inp: J.inp });
+  }
+}
+function parDone(p: PoolW, d: { id: number; key: string; p: number; r: unknown }): void {
+  clearTimeout(p.dog); p.pj = null;
+  const J = parJ;
+  if (J && J.id === d.id && J.key === d.key && J.ps.includes(d.p)) {
+    J.res.push([d.p, d.r]);
+    if (cur?.what === 'calc' && cur.id === d.id) watch(cur, true);       // the calculation is alive
+    if (J.res.length >= J.ps.length) { parJ = null; worker?.postMessage({ kind: 'batchr', id: J.id, key: J.key, res: J.res }); poolRest(); }
+  }
+  parFeed(); if (sel) poolFeed();
+}
+function parFail(): void { const J = parJ; parJ = null; if (J) worker?.postMessage({ kind: 'batchr', id: J.id, fail: true }); }
+function parHang(p: PoolW): void { p.w.terminate(); pool = pool.filter(x => x !== p); p.pj = null; parFail(); }
 /** no workers at all: the search on the page itself */
 function selLocal(): void {
   const R = selRes; if (!R || !sel) return;
@@ -554,6 +633,8 @@ function setBody(): string {
     + `<label class="srow"><span>${t('set.mem')}</span><select id="set-mem">${opt(null, `${t('set.auto')} (${num(autoMem(), 1)} ${t('u.gb')})`, m)}${mems.map(v => opt(v, `${num(v, v < 1 ? 1 : 0)} ${t('u.gb')}`, m)).join('')}</select></label>`
     + `<p class="small">${t('set.dev')}: ${hwCores()} ${t('set.lp')}, ${t('set.devmem')} ${g ? (g >= 8 ? `≥ 8 ${t('u.gb')} (${t('set.devmem8')})` : `${num(g, 1)} ${t('u.gb')}`) : t('set.nomem')}.<br>`
     + `${t('set.per')} ~${WORKER_MB} ${t('u.mb')}. ${t('set.res')}: <b id="set-n">${poolN()}</b>.</p>`
+    + `<label class="srow"><span>${t('set.pround')}</span><select id="set-pround">${[0, 100, 1000].map(v => `<option value="${v}"${(st.inp.pRound ?? 0) === v ? ' selected' : ''}>${t('set.pround' + v)}</option>`).join('')}</select></label>`
+    + `<p class="muted small">${t('set.proundNote')}</p>`
     + `<label class="srow scol"><span>${t('set.he')}</span><input type="text" id="set-he" spellcheck="false" value="${esc(st.heUrl ?? '')}" placeholder="${esc(heAddr(''))}"></label>`
     + `<p class="muted small">${t('set.heNote')}</p>`
     + `<div class="srow end"><button type="button" id="set-close">${t('set.close')}</button></div>`;
@@ -564,6 +645,7 @@ function setOpen(): void {
     d = document.createElement('dialog'); d.id = 'setdlg'; d.className = 'setdlg'; document.body.appendChild(d);
     d.addEventListener('change', e => {
       if ((e.target as Element).id === 'set-he') { const el = e.target as HTMLInputElement; st.heUrl = heNormUrl(el.value); el.value = st.heUrl; save(); return; }
+      if ((e.target as Element).id === 'set-pround') { st.inp.pRound = +(e.target as HTMLSelectElement).value || 0; changed(); return; }
       const el = e.target as HTMLSelectElement, v = el.value === '' ? null : +el.value;
       const pf = { cores: st.perf?.cores ?? null, memGB: st.perf?.memGB ?? null };
       if (el.id === 'set-cores') pf.cores = v; else if (el.id === 'set-mem') pf.memGB = v;
@@ -598,6 +680,7 @@ function plotOpen(svg: SVGSVGElement): void {
 function selGo(): void {
   if (selRes?.running) { selStop(); return; }
   const id = ++selId, opts = clone(st.sel), inp = clone(st.inp);
+  opts.cycs = selCycs(opts).filter(c => !cycOff(c));
   selRes = { id, key: selKey(), rows: [], n: selCount(opts), running: true, stopped: false, lastName: '', inp, opts };
   sel = { id, list: selList(opts, []), next: 0, out: 0, again: [] }; clearTimeout(poolIdle);
   if (!SCRIPT_SRC || typeof Worker === 'undefined') selLocal(); else { poolFeed(); poolFill(); }
@@ -616,10 +699,15 @@ function selStop(): void {
 }
 function selMsg(d: { kind: string; id: number; row?: SelRow; k?: number; n?: number; stopped?: boolean }): void {
   if (!selRes || d.id !== selRes.id) return;
-  if (d.kind === 'selp' && d.row) { selRes.rows.push(d.row); selRes.n = d.n ?? selRes.n; selRes.lastName = d.row.name; }
+  if (d.kind === 'selp' && d.row) { selRes.rows.push(d.row); selRes.n = d.n ?? selRes.n; selRes.lastName = t('sel.c.' + (d.row.cyc ?? 'single')) + ': ' + d.row.name; }
   if (d.kind === 'seld') { selRes.running = false; selRes.stopped = !!d.stopped; }
   selRender();
 }
+/** a scheme the search cannot run under the current conditions: steam comes out of every condenser */
+const cycOff = (c: CycleType) => isSteam(st.inp) && (c === 'chainEC' || c === 'chainC');
+/** results of more than one scheme: a name carries its scheme */
+const multiCyc = (rows: SelRow[]) => new Set(rows.map(r => r.cyc ?? 'single')).size > 1;
+const selNm = (x: SelRow, multi: boolean) => (multi ? `${t('sel.c.' + (x.cyc ?? 'single'))} · ` : '') + x.name;
 function selWhy(x: SelRow): string {
   if (x.ok) return x.pass ? (x.limited ? t('sel.lim') : '') : x.why === 'sel.wet' ? t('sel.wet') : `${t('sel.vac')} (${num(x.pe / 1e5, 2)} < ${num(st.sel.peMin, 2)} ${t('u.bar')})`;
   const e = x.err ?? '';
@@ -643,11 +731,11 @@ function selRender(): void { if (st.mode === 'sel') { const sp = document.getEle
 const CLS_COLOR: Record<SafetyClass, string> = { A1: '#2f8a57', A2L: '#c99a16', A2: '#d9711c', A3: '#c23b2b', B1: '#3a7cc4', B2L: '#7453b6' };
 /** COP of the best candidates as bars coloured by their safety class */
 function selChart(rows: SelRow[]): string {
-  const top = rows.filter(x => x.pass).slice(0, 15);
+  const top = rows.filter(x => x.pass).slice(0, 15), mc = multiCyc(rows);
   if (!top.length) return '';
   // a narrow screen gets a narrow drawing, so that its text keeps its size
   const narrow = typeof window !== 'undefined' && window.innerWidth < 700;
-  const W = narrow ? 400 : 900, rh = narrow ? 26 : 24, x0 = narrow ? 112 : 190, x1 = W - (narrow ? 52 : 70), H = 34 + top.length * rh;
+  const W = narrow ? 400 : 900, rh = narrow ? 26 : 24, x0 = (narrow ? 112 : 190) + (mc ? (narrow ? 60 : 130) : 0), x1 = W - (narrow ? 52 : 70), H = 34 + top.length * rh;
   const cMax = Math.max(...top.map(x => x.COP)), cMin = Math.min(...top.map(x => x.COP));
   const lo = Math.max(0, Math.floor((cMin - 0.25 * (cMax - cMin + 0.05)) * 20) / 20), hi = Math.ceil(cMax * 20) / 20 + 0.0001;
   const X = (c: number) => x0 + (x1 - x0) * (c - lo) / (hi - lo);
@@ -656,7 +744,7 @@ function selChart(rows: SelRow[]): string {
   for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) s += `<line class="gl" x1="${X(v)}" x2="${X(v)}" y1="20" y2="${H - 6}"/><text class="tk" x="${X(v)}" y="14" text-anchor="middle">${num(v, step < 0.1 ? 2 : 1)}</text>`;
   top.forEach((x, k) => {
     const y = 24 + k * rh;
-    s += `<text class="nm" x="${x0 - 8}" y="${y + 15}" text-anchor="end">${esc(x.name)}</text>`
+    s += `<text class="nm" x="${x0 - 8}" y="${y + 15}" text-anchor="end">${esc(selNm(x, mc))}</text>`
       + `<rect x="${x0}" y="${y + 3}" width="${Math.max(2, X(x.COP) - x0)}" height="${rh - 8}" rx="3" fill="${CLS_COLOR[x.cls]}"/>`
       + `<text class="vl" x="${X(x.COP) + 6}" y="${y + 15}">${num(x.COP, 3)}</text>`;
   });
@@ -673,8 +761,8 @@ function selBest(rows: SelRow[]): string {
     ['sel.bvs', pick(x => x.vs), `${num(pick(x => x.vs).vs, 3)} ${t('sel.vs')}`],
     ['sel.bt2', pick(x => x.T2), `t₂ ${num(pick(x => x.T2).T2, 1)} °C`],
   ];
-  const all = rank(selRes!.rows, st.selSort);
-  return `<div class="spbest">` + cards.map(([k, x, v]) => `<div class="card"><span class="kl">${t(k)}</span><b class="bn">${esc(x.name)}${x.bip ? ` <span title="${esc(t('w.bipest'))}">≈</span>` : ''}</b><span class="bv">${v} · ${x.cls}${x.est ? '*' : ''} · GWP ${num(x.gwp, 0)}</span><button type="button" class="lnk" data-take="${all.indexOf(x)}">${t('sel.take2')}</button></div>`).join('') + '</div>';
+  const all = rank(selRes!.rows, st.selSort), mc = multiCyc(rows);
+  return `<div class="spbest">` + cards.map(([k, x, v]) => `<div class="card"><span class="kl">${t(k)}${mc ? ' · ' + t('sel.c.' + (x.cyc ?? 'single')) : ''}</span><b class="bn">${esc(x.name)}${x.bip ? ` <span title="${esc(t('w.bipest'))}">≈</span>` : ''}</b><span class="bv">${v} · ${x.cls}${x.est ? '*' : ''} · GWP ${num(x.gwp, 0)}</span><button type="button" class="lnk" data-take="${all.indexOf(x)}">${t('sel.take2')}</button></div>`).join('') + '</div>';
 }
 const pct = (w: number[]) => w.map(x => +(x * 100).toFixed(1)).join('/');
 const mins = (ms: number) => `${num(ms / 60000, 1)} ${t('u.min')}`;
@@ -710,18 +798,21 @@ function triFill(node: Map<string, number>, hue: (c: number) => number[], xy: (w
 }
 /** a ternary search: its three stages, the best triple against the pure main component and the best binary mixture,
  *  the COP of the best triple over its composition triangle and the best of every triple */
-function ternBlock(o: SelOpts, rows: SelRow[], ranked: SelRow[]): string {
-  const S = selStages(o, rows), good = (r: SelRow) => r.ok && r.pass;
-  const bin = rows.slice(0, S.nb), t2 = rows.slice(S.nb, S.nb + S.nt), t3 = rows.slice(S.nb + S.nt);
+function ternBlock(o: SelOpts, rows0: SelRow[], ranked: SelRow[]): string {
+  // the stages of the first scheme with one fluid (the single-stage cycle or a chain)
+  const c = selCycs(o).find(x => x !== 'cascade') ?? 'single', rows = rows0.filter(r => (r.cyc ?? 'single') === c);
+  const S = selStages(o, rows, c), good = (r: SelRow) => r.ok && r.pass, ofSt = (x: string) => rows.filter(r => (r.st ?? 'b') === x);
+  const bin = ofSt('b'), t2 = ofSt('t'), t3 = ofSt('r'), mr = mergeRows(rows);
   const time = (rs: SelRow[]) => rs.reduce((a, r) => a + (r.ms ?? 0), 0);
   const pure = bin.find(r => r.spec.ids.length === 1 && r.spec.ids[0] === o.main && r.ok);
   const bb = bin.filter(r => good(r) && r.spec.ids.length === 2 && r.spec.ids[0] === o.main).sort((a, b) => b.COP - a.COP)[0];
-  const best = S.best, all = rank(rows, st.selSort);
+  const best = S.best, all = rank(rows0, st.selSort);
   const st3 = (k: number, on: boolean, name: string, lines: string[]) => `<div class="st${on ? ' on' : ''}"><b>${k}</b><div><span>${name}</span>${lines.map(l => `<small>${l}</small>`).join('')}</div></div>`;
-  let h = `<div class="card tstg">`
-    + st3(1, true, t('sel.s1'), [`${Math.min(rows.length, S.nb)} / ${S.nb} · ${mins(time(bin))}`, S.partners.length ? `${t('sel.prt')}: ${S.partners.join(', ')}` : ''])
-    + st3(2, rows.length > S.nb, t('sel.s2'), S.nt ? [`${t2.length} / ${S.nt} · ${mins(time(t2))}`, `${t2.filter(good).length} ${t('sel.solved')}`] : ['—'])
-    + st3(3, rows.length > S.nb + S.nt, t('sel.s3'), t3.length ? [`${t3.length} · ${mins(time(t3))}`, best ? `${t('sel.bestt')}: ${best.spec.ids.join('/')} ${pct(best.spec.w)}` : ''] : ['—'])
+  let h = (selCycs(o).length > 1 ? `<h3 class="tsch">${t('cyc.' + c)}</h3>` : '') + `<div class="card tstg">`
+    + st3(1, true, t('sel.s1'), [`${Math.min(bin.length, S.nb)} / ${S.nb} · ${mins(time(bin))}`, S.partners.length ? `${t('sel.prt')}: ${S.partners.join(', ')}` : ''])
+    + st3(2, bin.length >= S.nb && S.nt > 0, t('sel.s2'), S.nt ? [`${t2.length} / ${S.nt} · ${mins(time(t2))}`, `${t2.filter(good).length} ${t('sel.solved')}`] : ['—'])
+    + st3(3, t3.length > 0, t('sel.s3'), t3.length ? [`${t3.length} · ${mins(time(t3))}`, best ? `${t('sel.bestt')}: ${best.spec.ids.join('/')} ${pct(best.spec.w)}` : ''] : ['—'])
+    + st3(4, S.ne > 0, t('sel.s4'), S.ne ? [`${S.ne} · ${mins(time(ofSt('e')))}`] : ['—'])
     + `</div>`;
   if (!best) return h + selBest(ranked);
   const d = (a: number, b: number) => `${a >= b ? '+' : ''}${num((a / b - 1) * 100, 1)} %`;
@@ -729,7 +820,7 @@ function ternBlock(o: SelOpts, rows: SelRow[], ranked: SelRow[]): string {
     + (pure ? `<div class="card"><span class="kl">${t('sel.vpure')} ${esc(o.main)}</span><b class="bn">${d(best.COP, pure.COP)}</b><span class="bv">COP ${num(pure.COP, 3)} → ${num(best.COP, 3)}</span></div>` : '')
     + (bb ? `<div class="card"><span class="kl">${t('sel.vbin')}</span><b class="bn">${d(best.COP, bb.COP)}</b><span class="bv">${esc(bb.spec.ids.join('/'))} ${pct(bb.spec.w)} · COP ${num(bb.COP, 3)}</span></div>` : '') + `</div>`;
   // the triangle of the best triple: corners main (top), partner 1 (left), partner 2 (right)
-  const ids = best.spec.ids.join('|'), tri = rows.filter(r => r.spec.ids.join('|') === ids);
+  const ids = best.spec.ids.join('|'), tri = mr.filter(r => r.spec.ids.join('|') === ids);
   const W = 520, H = 470, P = [[W / 2, 40], [60, 420], [W - 60, 420]];
   const xy = (w: number[]) => [0, 1].map(k => w[0] * P[0][k] + w[1] * P[1][k] + w[2] * P[2][k]);
   // COP at the nodes of the 10 % lattice: the triples, the binary mixtures of the main component on two edges and
@@ -765,7 +856,7 @@ function ternBlock(o: SelOpts, rows: SelRow[], ranked: SelRow[]): string {
   const trip: { name: string; r?: SelRow }[] = [];
   for (let i = 0; i < S.partners.length; i++) for (let j = i + 1; j < S.partners.length; j++) {
     const id = [o.main, S.partners[i], S.partners[j]].join('|');
-    trip.push({ name: `${o.main} / ${S.partners[i]} / ${S.partners[j]}`, r: rows.filter(r => good(r) && r.spec.ids.join('|') === id).sort((a, b) => b.COP - a.COP)[0] });
+    trip.push({ name: `${o.main} / ${S.partners[i]} / ${S.partners[j]}`, r: mr.filter(r => good(r) && r.spec.ids.join('|') === id).sort((a, b) => b.COP - a.COP)[0] });
   }
   trip.sort((a, b) => (b.r?.COP ?? 0) - (a.r?.COP ?? 0));
   const lo = (pure?.COP ?? Math.min(...trip.map(p => p.r?.COP ?? Infinity))) * 0.98, hi = Math.max(best.COP, ...trip.map(p => p.r?.COP ?? 0));
@@ -777,12 +868,14 @@ function ternBlock(o: SelOpts, rows: SelRow[], ranked: SelRow[]): string {
 }
 /** the search page: conditions, filters, start, best picks, chart, table */
 function selPage(): string {
-  const o = st.sel, i = st.inp, n = selCount(o), vk = tern(o) ? 'tern' : o.mix ? 'bin' : 'pure';
-  const cond = `${t('s.src')} ${isAir(i) ? `${t('s.air')} ${num(i.Tsi, 1)} → ${num(i.Tsi - i.dTa, 1)} °C, φ ${num(i.RH, 0)} %, ΔT ${num(i.DTa, 1)} K` : `${num(i.Tsi, 1)} → ${num(i.Tso, 1)} °C`} · ${isSteam(i) ? `${t('s.steam')} ${num(i.ps, 2)} ${t('u.bar')} ${t('f.Tf').toLowerCase()} ${num(i.Tf, 1)} °C` : `${t('s.sink')} ${isAirS(i) ? t('s.air') + ' ' : ''}${num(i.Twi, 1)} → ${num(i.Two, 1)} °C${isAirS(i) ? `, φ ${num(i.RHs, 0)} %` : ''}`} · ${t('f.eta')} ${num(i.eta, 2)} · ${i.ihx === 'on' ? `${t('sel.ihx')} ε ${num(i.eps, 2)}` : t('sel.noihx')} · ${t(i.eco === 'on' ? 'sel.eco' : 'sel.noeco')}`;
+  const o = st.sel, i = st.inp, n = selCount({ ...o, cycs: selCycs(o).filter(c => !cycOff(c)) }), vk = tern(o) ? 'tern' : o.mix ? 'bin' : 'pure', cs = selCycs(o).filter(c => !cycOff(c));
+  const approx = tern(o) || cs.includes('cascade');
+  const cond = `${t('s.src')} ${isAir(i) ? `${t('s.air')} ${num(i.Tsi, 1)} → ${num(i.Tsi - i.dTa, 1)} °C, φ ${num(i.RH, 0)} %, ΔT ${num(i.DTa, 1)} K` : `${num(i.Tsi, 1)} → ${num(i.Tso, 1)} °C`} · ${isSteam(i) ? `${t('s.steam')} ${num(i.ps, 2)} ${t('u.bar')} ${t('f.Tf').toLowerCase()} ${num(i.Tf, 1)} °C` : `${t('s.sink')} ${isAirS(i) ? t('s.air') + ' ' : ''}${num(i.Twi, 1)} → ${num(i.Two, 1)} °C${isAirS(i) ? `, φ ${num(i.RHs, 0)} %` : ''}`} · ${t('f.eta')} ${num(i.eta, 2)} · ${i.ihx === 'on' ? `${t('sel.ihx')} ε ${num(i.eps, 2)}` : t('sel.noihx')} · ${t(i.eco === 'on' ? 'sel.eco' : 'sel.noeco')} · ${cs.map(c => t('sel.c.' + c) + (c.startsWith('chain') ? ` (N ${i.N})` : '')).join(', ')}`;
   const opts = FLUIDS.filter(f => !f.nomix).map(f => `<option value="${f.id}"${f.id === o.main ? ' selected' : ''}>${f.id}</option>`).join('');
   let h = `<div class="sphead"><div><h2>${t('mode.sel')}</h2><p class="muted small">${t('sel.cond')}: ${cond}</p></div>`
-    + `<div class="spgo"><button type="button" id="btn-sel" class="big">${selRes?.running ? t('sel.stop') : t('sel.go')}</button><span class="muted small">${t('sel.count')}: <b>${tern(o) ? '≈' : ''}${n}</b>${tern(o) ? ' · ' + t('sel.slow3') : o.mix ? ' · ' + t('sel.slow2') : ''}</span></div></div>`
+    + `<div class="spgo"><button type="button" id="btn-sel" class="big">${selRes?.running ? t('sel.stop') : t('sel.go')}</button><span class="muted small">${t('sel.count')}: <b>${approx ? '≈' : ''}${n}</b>${tern(o) ? ' · ' + t('sel.slow3') : o.mix || cs.length > 1 ? ' · ' + t('sel.slow2') : ''}</span></div></div>`
     + `<div class="spfilt">`
+    + `<div class="card"><h3>${t('sel.f.cyc')}</h3><div class="cycl">${SEL_CYCS.map(c => { const off = cycOff(c); return `<label class="chkl"${off ? ` title="${esc(t('sel.nosteam'))}"` : ''}><input type="checkbox" data-selcyc="${c}"${selCycs(o).includes(c) && !off ? ' checked' : ''}${off ? ' disabled' : ''}> ${t('cyc.' + c)}</label>`; }).join('')}</div></div>`
     + `<div class="card"><h3>${t('sel.f.var')}</h3><div class="seg vsel" role="group">${(['pure', 'bin', 'tern'] as const).map(v => `<button type="button" data-selv="${v}" aria-pressed="${v === vk}">${t('sel.v.' + v)}</button>`).join('')}</div>`
     + `<div class="serc"><label>${t('sel.main')}<select data-selk="main"${o.mix ? '' : ' disabled'}>${opts}</select></label>`
     + `<label>${t('sel.np')}<input type="number" data-selk="np" min="2" max="8" step="1" value="${npOf(o)}"${tern(o) ? '' : ' disabled'} class="npin"></label></div>`
@@ -792,36 +885,41 @@ function selPage(): string {
     + `</div><div class="serc kindc"><label class="chkl"><input type="checkbox" data-selk="hc"${o.hc ? ' checked' : ''}> ${t('sel.hc')}</label><label class="chkl"><input type="checkbox" data-selk="syn"${o.syn ? ' checked' : ''}> ${t('sel.syn')}</label></div></div>`
     + `<div class="card"><h3>${t('sel.f.cls')}</h3><div class="chips">${CLASSES.map(c => `<label class="chip"><input type="checkbox" data-selcls="${c}"${o.cls.includes(c) ? ' checked' : ''}><i style="background:${CLS_COLOR[c]}"></i>${c}</label>`).join('')}</div></div>`
     + `</div>`;
-  if (!selRes) return h + `<p class="note">${t('sel.note')}</p>`;
+  if (!selRes) return h + `<p class="note">${t('sel.note')}${selCycs(o).length > 1 ? ' ' + t('sel.cycn') : ''}</p>`;
   const R = selRes;
   if (R.running || R.stopped) h += `<div class="selprog"><progress max="${R.n}" value="${R.rows.length}"></progress><span>${R.rows.length} / ${R.n}${R.running ? ' · ' + esc(R.lastName) : ' · ' + t('sel.stopped')}</span></div>`;
   if (R.key !== selKey() && !R.running) h += `<p class="note warnc">${t('sel.stale')}</p>`;
   const ranked = rank(R.rows, { k: 'COP', desc: true });
-  h += (tern(R.opts) ? ternBlock(R.opts, R.rows, ranked) : selBest(ranked)) + selChart(ranked) + `<div class="card"><h3>${t('sel.all')}</h3>` + selTable() + '</div>';
-  return h + `<p class="note">${t('sel.note')}</p>`;
+  h += (tern(R.opts) && selCycs(R.opts).some(c => c !== 'cascade') ? ternBlock(R.opts, R.rows, ranked) : selBest(ranked)) + selChart(ranked) + `<div class="card"><h3>${t('sel.all')}</h3>` + selTable() + '</div>';
+  return h + `<p class="note">${t('sel.note')}${selCycs(o).length > 1 ? ' ' + t('sel.cycn') : ''}</p>`;
 }
 function selTable(): string {
   let h = '';
   if (!selRes) return h;
   const R = selRes;
-  const rows = rank(R.rows, st.selSort), cops = rows.filter(x => x.ok).map(x => x.COP), best = Math.max(...cops, 0), worst = Math.min(...cops, best);
+  const rows = rank(R.rows, st.selSort), mc = multiCyc(rows), cops = rows.filter(x => x.ok).map(x => x.COP), best = Math.max(...cops, 0), worst = Math.min(...cops, best);
   // bars over the spread of the results, so that small differences show
   const bw = (c: number) => (best > worst ? 6 + 58 * (c - worst) / (best - worst) : 64);
   if (!rows.length) return h;
   const so = st.selSort, sh = (k: SelKey, label: string) => `<th${so.k === k ? ' aria-sort="' + (so.desc ? 'descending' : 'ascending') + '"' : ''}><button type="button" class="srt${so.k === k ? ' on' : ''}" data-ssort="${k}" title="${t('sel.sort')}">${label}<span>${so.k === k ? (so.desc ? '▼' : '▲') : '↕'}</span></button></th>`;
-  h += `<div class="tw"><table class="pts sel"><thead><tr><th>№</th>${sh('name', t('sel.fluid'))}${sh('cls', t('sel.clsh'))}${sh('gwp', 'GWP')}${sh('COP', 'COP')}${sh('etaEx', t('sel.ex'))}${sh('pc', `p<sub>h</sub>, ${t('u.bar')}`)}${sh('pe', `p<sub>e</sub>, ${t('u.bar')}`)}${sh('pr', 'p<sub>h</sub>/p<sub>e</sub>')}${sh('T2', 't₂, °C')}${sh('vs', t('sel.vs'))}<th>${t('sel.why')}</th><th></th></tr></thead><tbody>`;
+  h += `<div class="tw"><table class="pts sel"><thead><tr><th>№</th>${sh('name', t('sel.fluid'))}${mc ? `<th>${t('sel.cych')}</th>` : ''}${sh('cls', t('sel.clsh'))}${sh('gwp', 'GWP')}${sh('COP', 'COP')}${sh('etaEx', t('sel.ex'))}${sh('pc', `p<sub>h</sub>, ${t('u.bar')}`)}${sh('pe', `p<sub>e</sub>, ${t('u.bar')}`)}${sh('pr', 'p<sub>h</sub>/p<sub>e</sub>')}${sh('T2', 't₂, °C')}${sh('vs', t('sel.vs'))}<th>${t('sel.why')}</th><th></th></tr></thead><tbody>`;
   let n = 0;
   rows.forEach((x, i) => {
-    const no = x.pass ? String(++n) : '', cur = JSON.stringify(normSpec(x.spec)) === JSON.stringify(normSpec(st.inp.fluid));
-    h += `<tr class="${x.pass ? '' : 'dim'}${cur ? ' cur' : ''}"><th>${no}</th><td>${esc(x.name)}${x.bip ? ` <span class="muted" title="${esc(t('w.bipest'))}">≈</span>` : ''}</td><td${x.est ? ` title="${t('sel.est')}"` : ''}>${x.cls}${x.est ? '*' : ''}</td><td>${num(x.gwp, 0)}</td>`
-      + (x.ok ? `<td>${num(x.COP, 3)}<span class="cbar" style="width:${bw(x.COP).toFixed(1)}px"></span></td><td>${num(x.etaEx, 3)}</td><td>${num(x.pc / 1e5, 1)}</td><td>${num(x.pe / 1e5, 2)}</td><td>${num(x.pc / x.pe, 2)}</td><td>${num(x.T2, 1)}</td><td>${num(x.vs, 3)}</td>`
+    const no = x.pass ? String(++n) : '', cur = (x.cyc ?? 'single') === st.inp.cyc && JSON.stringify(normSpec(x.spec)) === JSON.stringify(normSpec(st.inp.fluid))
+      && (!x.specL || JSON.stringify(normSpec(x.specL)) === JSON.stringify(normSpec(st.inp.fluidL)));
+    h += `<tr class="${x.pass ? '' : 'dim'}${cur ? ' cur' : ''}"><th>${no}</th><td>${esc(x.name)}${x.bip ? ` <span class="muted" title="${esc(t('w.bipest'))}">≈</span>` : ''}</td>${mc ? `<td class="cyc">${t('sel.c.' + (x.cyc ?? 'single'))}</td>` : ''}<td${x.est ? ` title="${t('sel.est')}"` : ''}>${x.cls}${x.est ? '*' : ''}</td><td>${num(x.gwp, 0)}</td>`
+      + (x.ok ? `<td${x.rough ? ` class="rough" title="${esc(t('sel.rough'))}"` : ''}>${num(x.COP, 3)}<span class="cbar" style="width:${bw(x.COP).toFixed(1)}px"></span></td><td>${num(x.etaEx, 3)}</td><td>${num(x.pc / 1e5, 1)}</td><td>${num(x.pe / 1e5, 2)}</td><td>${num(x.pc / x.pe, 2)}</td><td>${num(x.T2, 1)}</td><td>${num(x.vs, 3)}</td>`
         : '<td>—</td><td></td><td></td><td></td><td></td><td></td><td></td>')
       + `<td class="why">${esc(selWhy(x))}</td><td>${x.ok ? `<button type="button" class="lnk" data-take="${i}">${t('sel.take')}</button>` : ''}</td></tr>`;
   });
-  return h + '</tbody></table></div>';
+  return h + '</tbody></table></div>' + (rows.some(x => x.rough) ? `<p class="muted small">${t('sel.roughn')}</p>` : '') + (rows.some(x => x.cyc === 'cascade') ? `<p class="muted small">${t('sel.casn')}</p>` : '');
 }
 /** ranked rows of the search for the report, if it was made for the current conditions */
-function selForReport(): SelRow[] | null { return selRes && selRes.rows.length && selRes.key === selKey() && st.inp.cyc === 'single' ? rank(selRes.rows, st.selSort) : null; }
+function selForReport(): SelRow[] | null {
+  if (!selRes || !selRes.rows.length || selRes.key !== selKey()) return null;
+  const rows = rank(selRes.rows, st.selSort).filter(r => (r.cyc ?? 'single') === st.inp.cyc);
+  return rows.length ? rows : null;
+}
 /** while a new result is being calculated the old readings, diagrams and tables are greyed out */
 function stale(on: boolean): void { document.querySelector('.main')?.classList.toggle('stale', on); }
 function setStatus(cls: string, html: string): void {
@@ -1220,6 +1318,12 @@ function boot(): void {
     // hydrocarbons only and synthetic only exclude each other
     else if (el.dataset.selk === 'hc') { st.sel.hc = (el as HTMLInputElement).checked; if (st.sel.hc) st.sel.syn = false; save(); selRender(); }
     else if (el.dataset.selk === 'syn') { st.sel.syn = (el as HTMLInputElement).checked; if (st.sel.syn) st.sel.hc = false; save(); selRender(); }
+    else if (el.dataset.selcyc) {
+      // at least one scheme stays chosen
+      const c = el.dataset.selcyc as CycleType, on = (el as HTMLInputElement).checked, cur = selCycs(st.sel), nx = SEL_CYCS.filter(k => (k === c ? on : cur.includes(k)));
+      if (!nx.length) { (el as HTMLInputElement).checked = true; return; }
+      st.sel.cycs = nx; save(); refreshRail(); selRender();
+    }
     else if (el.dataset.selcls) { const c = el.dataset.selcls as SafetyClass, on = (el as HTMLInputElement).checked; st.sel.cls = CLASSES.filter(k => (k === c ? on : st.sel.cls.includes(k))); save(); selRender(); }
     else if ((el as HTMLInputElement).dataset.chk) { const k = (el as HTMLInputElement).dataset.chk as keyof Inputs; (st.inp[k] as string) = (el as HTMLInputElement).checked ? 'on' : 'off'; changed(true); }
   });
@@ -1254,9 +1358,13 @@ function boot(): void {
     else if (d.ssort) { const k = d.ssort as SelKey; st.selSort = st.selSort.k === k ? { k, desc: !st.selSort.desc } : { k, desc: SEL_DESC[k] }; save(); selRender(); }
     else if (d.take !== undefined && selRes) {
       const x = rank(selRes.rows, st.selSort)[+d.take]; if (!x) return;
+      // the scheme, the fluids and the optimum pressures of the search
       st.inp.fluid = clone(x.spec); st.mix.fluid = x.spec.ids.length > 1;
+      if (x.specL) { st.inp.fluidL = clone(x.specL); st.mix.fluidL = x.specL.ids.length > 1; }
       $('flbox-fluid').innerHTML = fluidBox('fluid');
-      st.inp.cyc = 'single'; st.mode = 'calc'; st.tab = 'scheme'; refreshRail(); changed(); pane();
+      const fl = document.getElementById('flbox-fluidL'); if (fl) fl.innerHTML = fluidBox('fluidL');
+      st.inp.cyc = x.cyc ?? 'single'; st.inp.pMode = 'opt'; if (x.cyc === 'cascade') st.inp.pLMode = 'opt';
+      st.mode = 'calc'; st.tab = 'scheme'; refreshRail(); changed(); pane();
     }
     else if (d.mode) { st.mode = d.mode as 'calc' | 'sel'; save(); refreshRail(); if (st.mode === 'calc') pane(); window.scrollTo(0, 0); }
     else if (b.id === 'btn-rail') railOpen(true);

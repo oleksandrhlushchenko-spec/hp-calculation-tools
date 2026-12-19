@@ -58,5 +58,22 @@ for (const [n, p] of cases) {
   if (n === 'cascade ihx tespy' && Math.abs(r.COP - 2.74946) > 2e-4) { ok = false; bad++; console.log('TESPy reference 2.74946, got', r.COP); }
   console.log(ok ? 'ok  ' : 'BAD ', n.padEnd(16), sub ? `t3-tw ${t3.toFixed(3)}` : '', r.cmp ? `Qh ${(r.Qh / 1e3).toFixed(1)} kW eta ${r.cmp.eta.toFixed(3)}` : '', `pc ${(c0.pc / 1e5).toFixed(2)}`, `COP ${r.COP.toFixed(4)} energy ${e1.toExponential(1)} exergy ${e2.toExponential(1)} pinch ${r.pinchE.toFixed(3)}/${r.pinchC.toFixed(3)}`, neg.map(e => e.key).join(','));
 }
+// R290/R134a 90/10 under the defaults: the isobar at 8.6613 bar lost its dew point after earlier states of the same
+// CoolProp state (flashes there failed) and the exact result fell to COP 2.160; the grid search and the neighbours
+// (80/20: 2.624) give ~2.657. Rebuilt on a fresh state since 0.1.21
+{
+  const r = solve({ ...DEFAULTS, fluid: { ids: ['R290', 'R134a'], w: [0.9, 0.1] } }).r;
+  const ok = r.ok && Math.abs(r.COP - 2.6578) < 2e-3;
+  if (!ok) bad++;
+  console.log(ok ? 'ok  ' : 'BAD ', 'R290/R134a 90/10 dew-point isobar', r.ok ? r.COP.toFixed(4) : r.err);
+}
+// rounded isobar pressures (settings): within 5e-5 at 100 Pa and 0.15 % at 1 kPa (R290/R601 90/10: −0.12 %)
+{
+  const sp = { ids: ['R290', 'R601'], w: [0.9, 0.1] };
+  const a = solve({ ...DEFAULTS, fluid: sp }).r, b = solve({ ...DEFAULTS, fluid: sp, pRound: 1000 }).r, c = solve({ ...DEFAULTS, fluid: sp, pRound: 100 }).r;
+  const ok = a.ok && b.ok && c.ok && Math.abs(b.COP / a.COP - 1) < 1.5e-3 && Math.abs(c.COP / a.COP - 1) < 5e-5 && b.warn.some(w => w.startsWith('w.pround'));
+  if (!ok) bad++;
+  console.log(ok ? 'ok  ' : 'BAD ', 'pRound 100 Pa / 1 kPa', a.ok && a.COP.toFixed(5), c.ok && c.COP.toFixed(5), b.ok && b.COP.toFixed(5));
+}
 console.log(bad ? `${bad} FAILED` : 'all ok');
 if (bad) process.exit(1);

@@ -7,7 +7,7 @@
 //  chainC  - N machines, evaporators in parallel on the source, gas coolers / condensers in series on the sink
 // Heat exchangers are counterflow with a minimum temperature approach (pinch); every heat exchanger profile is checked
 // along its whole length. Pressure drops are neglected. Units inside: K, Pa, J/kg, W; inputs in C, bar, kW.
-import { Fluid, Isobar, Water, TK, specName, type FluidSpec } from './fluid';
+import { Fluid, Isobar, Water, TK, specName, setIsoRound, timeLimit, timeLimitHit, type FluidSpec } from './fluid';
 import { cpGen } from './cp';
 import { airSide, airHeat, airRhAt, steamSide, vAir, type Side } from './media';
 import { cmpById, cmpAt, cmpList, cmpOwn, inEnv, type Cmp } from './comp';
@@ -31,6 +31,10 @@ export interface Inputs {
   // evaporator outlet of a circuit with an IHX: superheat (SH, SH2) or vapour quality xOut (by enthalpy at the evaporating
   // pressure); the rest of the liquid boils off in the IHX, which has to deliver vapour to the compressor
   evOut: 'sh' | 'x'; xOut: number;
+  /** refrigerant search: a mixture keeps the optimum of the pressure-grid search (no exact polish) */
+  selRough?: boolean;
+  /** isobars at pressures rounded to this step, Pa (0: exact); a faster calculation of mixtures, cascades and chains */
+  pRound: number;
   eco: 'on' | 'off'; pmMode: 'geo' | 'opt' | 'fixed'; Tm: number;   // two-stage with flash economizer; intermediate pressure
   // cascade
   pLMode: 'fixed' | 'opt'; pcL: number; dTcas: number; SCL: number; SH2: number;
@@ -57,6 +61,7 @@ export const DEFAULTS: Inputs = {
   N: 3, T0: 10,
   cmpMode: 'eta', cmp: '', cmpN: 1, cmpF: 50,
   srcM: 'water', dTa: 5, DTa: 12, RH: 80, sinkM: 'water', RHs: 50, ps: 3, Tf: 90,
+  pRound: 0,
 };
 
 // ---------------------------------------------------------------- results
@@ -183,13 +188,25 @@ function ihxWet(o: EvOut, Ih: Isobar, Il: Isobar, h3: number, h3x: number, h1e: 
  *  against the source profile src (K at a fraction of duty from the cold end) */
 /** search mode of the optimizers: the evaporating pressure on a log grid of this step (0: exact) */
 let GRID = 0;
+// ---------------------------------------------------------------- parallel optimizer
+// The outermost pressure optimizer of a calculation (single cycle: the high pressure; cascade: the low-circuit pressure,
+// then the high pressure at its optimum) can have its trial pressures evaluated by other workers. It asks for a batch
+// of pressures by throwing NeedBatch; the driver (the calculation worker) gets them evaluated in parallel (evalPar on
+// the pool), stores the results in PAR.pre and runs the whole calculation again, which now finds them and goes on to
+// its next batch. The evaluations are the same functions the serial optimizer calls, so the result is the same; in
+// place of the golden section and the bisections (one new pressure per step) the parallel optimizer narrows its
+// bracket with K pressures at a time.
+export class NeedBatch { constructor(public key: string, public ps: number[]) {} }
+export interface ParCtx { k: number; pre: Map<string, Map<number, unknown>> }
+let PAR: ParCtx | null = null;
+export const setPar = (c: ParCtx | null) => { PAR = c; };
 function searchMode<T>(on: boolean, fn: () => T): T { const g = GRID; GRID = on ? 1e-3 : 0; try { return fn(); } finally { GRID = g; } }
 /** exact golden section in a narrow bracket around an optimum found in search mode */
-function polish<T extends { COP: number; T2: number }>(fn: (p: number) => T, p0: number, best0: T, pHi: number, d = 0.004): { p: number; best: T } {
+function polish<T extends { COP: number; T2: number }>(fn: (p: number) => T, p0: number, best0: T, pHi: number, d = 0.004, pkey?: string): { p: number; best: T } {
   try {
-    const o = optimize(fn, p0 / (1 + d), Math.min(p0 * (1 + d), pHi), 2, 1e-4, false);
+    const o = optimize(fn, p0 / (1 + d), Math.min(p0 * (1 + d), pHi), 2, 1e-4, false, pkey);
     return o.best.COP >= best0.COP - 1e-9 ? { p: o.p, best: o.best } : { p: p0, best: best0 };
-  } catch { return { p: p0, best: best0 }; }
+  } catch (e) { if (e instanceof NeedBatch) throw e; return { p: p0, best: best0 }; }
 }
 function evapSolve(f: Fluid, h4: number, src: (x: number) => number, out: EvOut, dT: number, full: boolean, hint?: number, Tfix?: number): Evap {
   const Thot = src(1), Tcold = src(0), SH = shOf(out);
@@ -508,16 +525,26 @@ function ecoFixed(o: MOpts, b: Bounds, pc: number, pm: number, hint?: { pe?: num
 export interface SweepPt { p: number; COP: number | null; T2: number | null; err?: string }
 interface OptOut<T> { best: T; p: number; sweep: SweepPt[]; limited: boolean }
 /** COP over the high pressure: a scan in log p, then a golden section around the best scan point */
-function optimize<T extends { COP: number; T2: number }>(fn: (p: number) => T, pLo: number, pHi: number, nScan = 24, tol = 2e-5, extras = true): OptOut<T> {
+function optimize<T extends { COP: number; T2: number }>(fn: (p: number) => T, pLo: number, pHi: number, nScan = 24, tol = 2e-5, extras = true, pkey?: string): OptOut<T> {
   const sweep: SweepPt[] = [], memo = new Map<number, T | string>();
   // search mode: trial pressures on the log grid as well, so that the isobars of the gas cooler are shared by the
   // machines of a chain, the passes of its iterations and the inner optimizations of a cascade
   const snap = (p: number) => (GRID > 0 ? Math.exp(Math.round(Math.log(p) / GRID) * GRID) : p);
+  // parallel: the results come from the batches evaluated elsewhere (PAR.pre); a pressure without one is asked for
+  const par = PAR && pkey ? PAR : null, pre = par ? (par.pre.get(pkey!) ?? new Map<number, unknown>()) : null, K = par ? Math.max(2, par.k) : 0;
   const ev = (p0: number): T | null => {
     const p = snap(p0);
-    const r = memo.get(p) ?? (() => { try { return fn(p); } catch (e) { return e instanceof Fail ? e.code : 'err.calc'; } })();
+    let r = memo.get(p);
+    if (r === undefined && pre) { if (!pre.has(p)) throw new NeedBatch(pkey!, [p]); r = pre.get(p) as T | string; }
+    if (r === undefined) { try { r = fn(p); } catch (e) { r = e instanceof Fail ? e.code : 'err.calc'; } }
     memo.set(p, r);
     return typeof r === 'string' ? null : r;
+  };
+  /** parallel: every pressure of the list at once (a no-op in the serial optimizer, which evaluates on demand) */
+  const need = (qs: number[]) => {
+    if (!pre) return;
+    const miss = [...new Set(qs.map(snap))].filter(p => !memo.has(p) && !pre.has(p));
+    if (miss.length) throw new NeedBatch(pkey!, miss);
   };
   let bi = -1, bc = -Infinity;
   let ps: number[] = [];
@@ -525,6 +552,7 @@ function optimize<T extends { COP: number; T2: number }>(fn: (p: number) => T, p
   const errAt = (p: number) => { const m = memo.get(snap(p)); return typeof m === 'string' ? m : undefined; };
   const scan = () => {
     bi = -1; bc = -Infinity;
+    need(ps);
     ps.forEach((p, k) => { const r = ev(p); if (r && r.COP > bc) { bc = r.COP; bi = k; } });
   };
   scan();
@@ -572,15 +600,40 @@ function optimize<T extends { COP: number; T2: number }>(fn: (p: number) => T, p
   // poor value and stops short of it, so the edge is found by bisection first and the section runs on the solutions
   {
     const okAt = (lp: number) => ev(Math.exp(lp)) !== null;
-    const edge = (bad: number, good: number) => { for (let k = 0; k < 30 && Math.abs(good - bad) > tol; k++) { const m = (bad + good) / 2; if (okAt(m)) good = m; else bad = m; } return good; };
+    const edge = (bad: number, good: number) => {
+      if (par) {
+        // K pressures across the bracket at once: the one nearest to the failing end that has a solution
+        for (let k = 0; k < 30 && Math.abs(good - bad) > tol; k++) {
+          const xs = Array.from({ length: K }, (_, j) => bad + (good - bad) * (j + 1) / (K + 1));
+          need(xs.map(Math.exp));
+          const j = xs.findIndex(okAt);
+          if (j < 0) bad = xs[K - 1]; else { good = xs[j]; if (j > 0) bad = xs[j - 1]; }
+        }
+        return good;
+      }
+      for (let k = 0; k < 30 && Math.abs(good - bad) > tol; k++) { const m = (bad + good) / 2; if (okAt(m)) good = m; else bad = m; } return good;
+    };
     if (bi > 0 && !okAt(a)) a = edge(a, Math.log(ps[bi]));
     if (bi < ps.length - 1 && !okAt(c)) c = edge(c, Math.log(ps[bi]));
   }
-  const g = 0.381966;
-  let x1 = a + g * (c - a), x2 = c - g * (c - a), f1 = cop(x1), f2 = cop(x2);
-  for (let k = 0; k < 30 && c - a > tol; k++) {
-    if (f1 >= f2) { c = x2; x2 = x1; f2 = f1; x1 = a + g * (c - a); f1 = cop(x1); } else { a = x1; x1 = x2; f1 = f2; x2 = c - g * (c - a); f2 = cop(x2); }
+  if (par) {
+    // K pressures inside the bracket at once; the bracket shrinks to the neighbours of the best of them
+    for (let k = 0; k < 30 && c - a > tol; k++) {
+      const xs = Array.from({ length: K }, (_, j) => a + (c - a) * (j + 1) / (K + 1));
+      need([...xs, (a + c) / 2].map(Math.exp));
+      const fs = xs.map(cop); let j = 0;
+      for (let q = 1; q < K; q++) if (fs[q] > fs[j]) j = q;
+      const na = j > 0 ? xs[j - 1] : a, nc = j < K - 1 ? xs[j + 1] : c;
+      a = na; c = nc;
+    }
+  } else {
+    const g = 0.381966;
+    let x1 = a + g * (c - a), x2 = c - g * (c - a), f1 = cop(x1), f2 = cop(x2);
+    for (let k = 0; k < 30 && c - a > tol; k++) {
+      if (f1 >= f2) { c = x2; x2 = x1; f2 = f1; x1 = a + g * (c - a); f1 = cop(x1); } else { a = x1; x1 = x2; f1 = f2; x2 = c - g * (c - a); f2 = cop(x2); }
+    }
   }
+  need([Math.exp((a + c) / 2)]);
   let p = snap(Math.exp((a + c) / 2)), best = ev(p);
   if (!best || best.COP < bc) { p = snap(ps[bi]); best = ev(p)!; }
   // a narrow window of solutions (few scan points in it): the chart gets it in detail, out to the failing neighbours
@@ -588,8 +641,10 @@ function optimize<T extends { COP: number; T2: number }>(fn: (p: number) => T, p
     const okK = ps.map((q, k) => (ev(q) ? k : -1)).filter(k => k >= 0);
     if (okK.length < 6) {
       const lo = ps[Math.max(0, okK[0] - 1)], hi = ps[Math.min(ps.length - 1, okK[okK.length - 1] + 1)];
+      need(Array.from({ length: 15 }, (_, j) => lo * Math.pow(hi / lo, (j + 1) / 16)));
       for (let j = 1; j < 16; j++) { const q = lo * Math.pow(hi / lo, j / 16), r = ev(q); sweep.push({ p: snap(q), COP: r ? r.COP : null, T2: r ? r.T2 : null, err: errAt(q) }); }
     }
+    need([p * 0.995, p * 1.005, p * 1.01, p * 1.02].filter(q => q >= pLo && q <= pHi));
   }
   // the optimum and a few points beside it make the curve of the pressure tab follow the sharp top
   for (const q of extras ? [p, p * 0.995, p * 1.005, p * 1.01, p * 1.02] : []) {
@@ -644,7 +699,7 @@ function mOpts(i: Inputs, f: Fluid): MOpts {
     eco: i.eco === 'on' && f.pure ? { mode: i.pmMode, Tm: i.Tm } : null, TdMax: i.TdMax + TK };
 }
 /** one machine at the given or the optimum high pressure */
-function machine(i: Inputs, o: MOpts, b: Bounds, pFixed: number | null, around?: number, quick = false): { m: Mach; opt: OptOut<Mach> | null } {
+function machine(i: Inputs, o: MOpts, b: Bounds, pFixed: number | null, around?: number, quick = false, pkey?: string): { m: Mach; opt: OptOut<Mach> | null } {
   // `around`: start from a previous optimum (passes of a chain iteration); `quick`: a mixture keeps the search-mode
   // result (intermediate passes), the last pass polishes
   if (pFixed !== null) return { m: machineAt(o, b, pFixed), opt: null };
@@ -653,7 +708,7 @@ function machine(i: Inputs, o: MOpts, b: Bounds, pFixed: number | null, around?:
   // a mixture searches on the pressure grid (its isobars are expensive) and polishes the optimum exactly
   const mix = !o.f.pure, pMax = i.pMax * 1e5;
   const fin = (opt: OptOut<Mach>): { m: Mach; opt: OptOut<Mach> } => {
-    if (!mix || quick) return { m: opt.best, opt };
+    if (!mix || quick || i.selRough) return { m: opt.best, opt };
     hintPe = opt.best.pe;
     // the exact states at an optimum on the edge of the solutions (found on the grid of the search, a step on the
     // safe side) may fall just outside it: the pressure steps into the window by up to 1.6 %, the better side first
@@ -666,7 +721,7 @@ function machine(i: Inputs, o: MOpts, b: Bounds, pFixed: number | null, around?:
       if (got.length) { const g = got.reduce((a, c) => (c.m.COP > a.m.COP ? c : a)); p0 = g.p; m0 = g.m; }
     }
     if (!m0) throw e0;
-    const pl = polish(fn, p0, m0, pMax);
+    const pl = polish(fn, p0, m0, pMax, 0.004, pkey ? pkey + 'P' : undefined);
     const sweep = pl.p === opt.p ? opt.sweep : [...opt.sweep.filter(q => q.p !== pl.p), { p: pl.p, COP: pl.best.COP, T2: pl.best.T2 }].sort((x, y) => x.p - y.p);
     return { m: pl.best, opt: { ...opt, p: pl.p, best: pl.best, sweep } };
   };
@@ -680,17 +735,104 @@ function machine(i: Inputs, o: MOpts, b: Bounds, pFixed: number | null, around?:
   }
   // a first evaporating pressure for the lower bound of the scan
   const pe0 = (() => { try { return evapSolve(o.f, o.f.iso(pMax).hT(b.sink(0) + o.dTc), b.src, o.SH, o.dTe, false, undefined, b.Te).pe; } catch { return 1e5; } })();
-  return fin(searchMode(mix, () => optimize(fn, pLow(o.f, b.sink(0) + o.dTc, pe0), pMax)));
+  return fin(searchMode(mix, () => optimize(fn, pLow(o.f, b.sink(0) + o.dTc, pe0), pMax, 24, 2e-5, true, pkey)));
 }
 
+// ---------------------------------------------------------------- cascade search: the circuits apart
+// A search over cascades would need every pair of a low and a high fluid. Instead each circuit is calculated alone on
+// a grid of cascade temperatures Tc (the outlet of the low circuit's condenser, the cold end of the cascade
+// exchanger): the low circuit from the source up to condensing so that its liquid leaves at Tc (bubble at Tc + SCL),
+// the high circuit evaporating against the low side condensing at Tc + SCL, with its hot gas taken as the last tenth of
+// the exchanger (pinch ΔT of the cascade exchanger, at its optimum high pressure).
+// The COP of a pair at Tc follows from the two: per unit of heat W = 1/COP_H + (1 − 1/COP_H)/COP_L (COP_L: heat
+// rejected by the low circuit over its work). The tables only pick the pairs; the full cascade is calculated for them.
+export const CAS_NT = 10;
+/** the grid of cascade temperatures, K: from the source inlet + ΔTe + 5 K to the sink inlet − ΔT − 5 K */
+export function casGrid(i: Inputs): number[] {
+  const lo = (i.srcM === 'air' ? i.Tsi : i.Tsi) + i.dTe + 5, hi = (i.sinkM === 'steam' ? i.Tf : i.Twi) - i.dTc - 5;
+  if (!(hi > lo + 2)) return [];
+  return Array.from({ length: CAS_NT }, (_, k) => lo + (hi - lo) * k / (CAS_NT - 1) + TK);
+}
+export interface CasPt { COP: number; pe: number; pc: number; T2: number; vs: number }
+/** the low circuit alone, liquid out of its condenser at Tc (K): COP as heat rejected over work */
+function casLowAt(i: Inputs, f: Fluid, b: Bounds, Tc: number): CasPt {
+  const pcL = f.pBub(Tc + i.SCL);
+  if (!Number.isFinite(pcL) || (Number.isFinite(f.pc) && pcL >= f.pc * 0.98)) throw new Fail('err.casL');
+  const Ic = f.iso(pcL), sat = Ic.sat;
+  if (!sat) throw new Fail('err.casL');
+  const eps = i.ihxL === 'on' ? i.epsL : 0, out = evOut(i, i.SH, eps > 0);
+  const h3 = i.SCL > 0 ? Ic.hT(sat.Tb - i.SCL) : sat.hb;
+  let h4 = h3, pe = NaN, ev!: Evap, q = 0, h1 = 0, h2 = 0;
+  for (let it = 0; it < 40; it++) {
+    ev = evapSolve(f, h4, b.src, out, i.dTe, eps > 0, Number.isFinite(pe) ? pe : undefined, b.Te);
+    if (ev.pe >= pcL) throw new Fail('err.casL');
+    if (eps > 0) ihxDry(out, Ic, ev, h3, eps);
+    q = eps > 0 ? ihxQ(Ic, ev.I, h3, ev.h1e, 1, 1, eps) : 0;
+    h1 = dry(out, ev.I, ev.h1e + q); h2 = compress(ev.I, Ic, h1, i.eta).h2;
+    const h4n = h3 - q, done = Number.isFinite(pe) && Math.abs(ev.pe - pe) < 0.2 && Math.abs(h4n - h4) < 0.05;
+    pe = ev.pe; h4 = h4n;
+    if (done) break;
+  }
+  if (!(h2 > h3)) throw new Fail('err.casL');
+  const T2 = Ic.Th(h2) - TK;
+  if (T2 > i.TdMax) throw new Fail('err.td');
+  const d1 = ev.I.dh(h1);
+  return { COP: (h2 - h3) / (h2 - h1), pe, pc: pcL, T2, vs: d1 > 0 ? 1 / d1 / (h2 - h3) : NaN };
+}
+/** the high circuit alone, evaporating against the low side whose liquid leaves at Tc (K), at its optimum (or the given) high pressure */
+function casHighAt(i: Inputs, f: Fluid, b0: Bounds, Tc: number): CasPt {
+  const eps = i.ihx === 'on' ? i.eps : 0;
+  const o: MOpts = { f, eta: i.eta2, eta2: i.eta2, fid: null, SH: evOut(i, i.SH2, eps > 0), dTe: i.dTcas, dTc: i.dTc, sc: i.scMin,
+    scW: i.scMode === 'water' && i.sinkM !== 'steam', eps, eco: null, TdMax: i.TdMax + TK };
+  // the low side in the cascade exchanger: liquid out at Tc, condensing at Tc + SCL, its hot gas over the last tenth
+  const src = (x: number) => Tc + Math.min(i.SCL, i.SCL * x / 0.05) + Math.max(0, x - 0.9) * 300;
+  const b: Bounds = { src, sink: b0.sink, K: b0.K };
+  const m = machine(i, o, b, i.pMode === 'fixed' ? i.pc * 1e5 : null, undefined, true).m;
+  const d1 = m.pts['1'].d;
+  return { COP: m.COP, pe: m.pe, pc: m.pc, T2: m.T2, vs: d1 > 0 ? 1 / d1 / m.Qh : NaN };
+}
+/** one circuit of a candidate fluid over the whole grid: each point its states or the code of its failure */
+export function casTable(i: Inputs, circ: 'L' | 'H', spec: FluidSpec, lim = Infinity): (CasPt | string)[] {
+  setIsoRound(i.pRound ?? 0);
+  const T = casGrid(i);
+  let f: Fluid;
+  try { f = fluidOf(spec); } catch (e) { return T.map(() => e instanceof Fail ? e.code : 'err.fluid'); }
+  const b = srcSink(i);
+  return T.map(Tc => {
+    // a time limit for each point (the search): a point that runs out of it counts as failed
+    timeLimit(lim);
+    try { return searchMode(!f.pure, () => (circ === 'L' ? casLowAt(i, f, b, Tc) : casHighAt(i, f, b, Tc))); }
+    catch (e) { return timeLimitHit() ? 'sel.slowmix' : e instanceof Fail ? e.code : 'err.calc'; }
+    finally { timeLimit(Infinity); }
+  });
+}
+/** the COP of a cascade from its circuits at one cascade temperature */
+export const casCOP = (L: CasPt, H: CasPt) => 1 / (1 / H.COP + (1 - 1 / H.COP) / L.COP);
+/** one trial pressure of a parallel optimizer (see NeedBatch): the cycle at that pressure, or the code of its failure */
+export function evalPar(i: Inputs, key: string, p: number): unknown {
+  setIsoRound(i.pRound ?? 0);
+  const wrap = (fn: () => unknown) => { try { return fn(); } catch (e) { return e instanceof Fail ? e.code : 'err.calc'; } };
+  if (key === 'single' || key === 'singleP') {
+    // the search on the grid (mixtures), the polish of its optimum exact
+    const f = fluidOf(i.fluid), o = mOpts(i, f), b = srcSink(i);
+    return wrap(() => searchMode(!f.pure && key === 'single', () => machineAt(o, b, p)));
+  }
+  const C = casSetup(i);
+  if (key === 'casL') return wrap(() => searchMode(C.mix, () => C.lowHi(p).c));
+  if (key.startsWith('casH:')) { const pL = +key.slice(5); return wrap(() => searchMode(C.mix, () => C.at(pL, p))); }
+  if (key.startsWith('casP:')) { const pL = +key.slice(5); return wrap(() => C.at(pL, p)); }
+  return 'err.calc';
+}
 export interface Solved { r: Result; sweep: SweepPt[] | null; popt: number | null; limited: boolean; sweepL?: SweepPt[] | null; poptL?: number | null;
   /** chains: the COP over the high pressure of each machine at its final source and water temperatures */
   sweepM?: { sweep: SweepPt[]; popt: number | null; limited: boolean }[] }
 
 export function solve(i: Inputs): Solved {
+  setIsoRound(i.pRound ?? 0);
   const s = solve0(i);
   // a mixture of a pair without CoolProp data: the result rests on the estimated mixing rule
   if (s.r.ok && s.r.circuits.some(c => !!fluidOf(c.spec).bipEst)) s.r.warn.push('w.bipest');
+  if (s.r.ok && i.pRound > 0) s.r.warn.push('w.pround:' + String(Math.round(i.pRound)));
   return s;
 }
 function solve0(i: Inputs): Solved {
@@ -702,6 +844,7 @@ function solve0(i: Inputs): Solved {
     }
     return solveSingle(i);
   } catch (e) {
+    if (e instanceof NeedBatch) throw e;
     const raw = String((e as Error)?.message ?? e), own = /^err\.\w+$/.test(raw);   // a message that is itself a code
     const code = e instanceof Fail ? e.code : own ? raw : (e as Error)?.constructor?.name === 'FluidError' ? 'err.fluid' : 'err.calc';
     const msg = e instanceof Fail || own ? '' : raw;
@@ -732,7 +875,7 @@ function checkInputs(i: Inputs): void {
 function solveSingle(i: Inputs): Solved {
   checkInputs(i);
   const f = fluidOf(i.fluid), o = mOpts(i, f), b = srcSink(i);
-  const { m, opt } = machine(i, o, b, i.pMode === 'fixed' ? i.pc * 1e5 : null);
+  const { m, opt } = machine(i, o, b, i.pMode === 'fixed' ? i.pc * 1e5 : null, undefined, false, 'single');
   const cr = o.cmp ? cmpRun(i, o.cmp, f, m) : null;
   const r = assembleSingle(i, f, m, b, cr?.mr);
   if (cr) {
@@ -906,37 +1049,42 @@ function cascadeAt(i: Inputs, fL: Fluid, fH: Fluid, b: Bounds, pcL: number, pcH:
   const COP = H.Qh / (H.W + mL * L.W);
   return { L, H, mH: 1, mL, COP, T2: Math.max(L.T2, H.T2) };
 }
+/** the fluids, bounds and evaluations of a cascade (also what a parallel worker evaluates) */
+function casSetup(i: Inputs) {
+  const fL = fluidOf(i.fluidL), fH = fluidOf(i.fluid), b = srcSink(i), mix = !fL.pure || !fH.pure;
+  const C = { fL, fH, b, mix, hint: {} as { peL?: number; peH?: number },
+    at: (pL: number, pH: number): Cas => { const r = cascadeAt(i, fL, fH, b, pL, pH, C.hint); C.hint = { peL: r.L.pe, peH: r.H.pe }; return r; },
+    // high pressure for a given low-circuit pressure: fixed or optimum
+    lowHi: (pL: number, inner = true, pkey?: string): { c: Cas; opt: OptOut<Cas> | null } => {
+      if (i.pMode === 'fixed') return { c: C.at(pL, i.pc * 1e5), opt: null };
+      // lowest high pressure: the high circuit condenses just above the water inlet; inside the search over the low
+      // pressure a looser optimum and no extra points for the plot
+      const opt = optimize(p => C.at(pL, p), pLow(fH, b.sink(0) + i.dTc, 1e5), i.pMax * 1e5, 16, inner ? 1e-4 : 2e-5, !inner, pkey);
+      return { c: opt.best, opt };
+    } };
+  return C;
+}
 function solveCascade(i: Inputs): Solved {
   checkInputs(i);
-  const fL = fluidOf(i.fluidL), fH = fluidOf(i.fluid), b = srcSink(i), mix = !fL.pure || !fH.pure;
-  let hint: { peL?: number; peH?: number } = {};
-  const at = (pL: number, pH: number) => { const r = cascadeAt(i, fL, fH, b, pL, pH, hint); hint = { peL: r.L.pe, peH: r.H.pe }; return r; };
-  // high pressure for a given low-circuit pressure: fixed or optimum
-  const lowHi = (pL: number, inner = true): { c: Cas; opt: OptOut<Cas> | null } => {
-    if (i.pMode === 'fixed') return { c: at(pL, i.pc * 1e5), opt: null };
-    // lowest high pressure: the high circuit condenses just above the water inlet; inside the search over the low
-    // pressure a looser optimum and no extra points for the plot
-    const opt = optimize(p => at(pL, p), pLow(fH, b.sink(0) + i.dTc, 1e5), i.pMax * 1e5, 16, inner ? 1e-4 : 2e-5, !inner);
-    return { c: opt.best, opt };
-  };
+  const C = casSetup(i), { fL, fH, b, mix, at, lowHi } = C;
   let res: { c: Cas; opt: OptOut<Cas> | null }, sweepL: SweepPt[] | null = null, poptL: number | null = null;
   let lLo = 0, lHi = Infinity;                   // range of the low-circuit pressure search
   // a fixed high pressure: "not even at p max" means "not at this pressure"
   const fixedGc = <T>(fn: () => T): T => { try { return fn(); } catch (e) { if (i.pMode === 'fixed' && e instanceof Fail && e.code === 'err.gcp') throw new Fail('err.gc'); throw e; } };
-  if (i.pLMode === 'fixed') res = fixedGc(() => searchMode(mix, () => lowHi(i.pcL * 1e5, false)));
+  if (i.pLMode === 'fixed') res = fixedGc(() => searchMode(mix, () => lowHi(i.pcL * 1e5, false, 'casH:' + i.pcL * 1e5)));
   else {
     // low-circuit pressure: from condensation just above the source to the high limit
     const lo = Math.max(fL.pDew(b.src(1) + i.dTe) || 1e5, 1e5);
     const hi = Math.min(i.pMax * 1e5, Number.isFinite(fL.pc) ? Math.max(fL.pc * 0.99, lo * 1.5) : i.pMax * 1e5);
     lLo = lo * 1.02; lHi = hi;
-    const o2 = fixedGc(() => searchMode(mix, () => optimize(p => lowHi(p).c, lo * 1.02, hi, 10, 1e-4)));
+    const o2 = fixedGc(() => searchMode(mix, () => optimize(p => lowHi(p).c, lo * 1.02, hi, 10, 1e-4, true, 'casL')));
     sweepL = o2.sweep; poptL = o2.p;
-    res = searchMode(mix, () => lowHi(o2.p, false));
+    res = searchMode(mix, () => lowHi(o2.p, false, 'casH:' + o2.p));
   }
   // the result itself with the exact evaporating pressures
   {
     const pH = res.opt ? res.opt.p : i.pc * 1e5, pL = poptL ?? i.pcL * 1e5;
-    hint = { peL: res.c.L.pe, peH: res.c.H.pe };
+    C.hint = { peL: res.c.L.pe, peH: res.c.H.pe };
     // an optimum at the edge of a narrow window of solutions (the search keeps the grid evaporating pressure, a step
     // on the safe side): the exact states may fall just outside it, so the pressures step into the window, the low one
     // first, then the high one, by up to 1.6 %, inside the search ranges; of the two directions of a step size the
@@ -944,7 +1092,7 @@ function solveCascade(i: Inputs): Solved {
     const pHlo = pLow(fH, b.sink(0) + i.dTc, 1e5), pHhi = i.pMax * 1e5;
     const exact = (): { c: Cas; pL: number; pH: number } => {
       let e0: unknown = null;
-      const tryAt = (l: number, h: number) => { try { return { c: at(l, h), pL: l, pH: h }; } catch (e) { if (!(e instanceof Fail)) throw e; e0 ??= e; hint = { peL: res.c.L.pe, peH: res.c.H.pe }; return null; } };
+      const tryAt = (l: number, h: number) => { try { return { c: at(l, h), pL: l, pH: h }; } catch (e) { if (!(e instanceof Fail)) throw e; e0 ??= e; C.hint = { peL: res.c.L.pe, peH: res.c.H.pe }; return null; } };
       const r0 = tryAt(pL, pH); if (r0) return r0;
       for (const side of ['L', 'H'] as const) {
         if ((side === 'L' && i.pLMode === 'fixed') || (side === 'H' && !res.opt)) continue;
@@ -966,7 +1114,7 @@ function solveCascade(i: Inputs): Solved {
       poptL = ex.pL;
       if (sweepL) { sweepL = [...sweepL.filter(q => q.p !== ex.pL), { p: ex.pL, COP: ex.c.COP, T2: ex.c.T2 }].sort((x, y) => x.p - y.p); }
     }
-    if (mix && res.opt) { const pl = polish(p => at(ex.pL, p), ex.pH, c0, i.pMax * 1e5); c0 = pl.best; pHf = pl.p; }
+    if (mix && res.opt && !i.selRough) { const pl = polish(p => at(ex.pL, p), ex.pH, c0, i.pMax * 1e5, 0.004, 'casP:' + ex.pL); c0 = pl.best; pHf = pl.p; }
     res = { c: c0, opt: res.opt ? { ...res.opt, p: pHf, best: c0, sweep: [...res.opt.sweep.filter(q => q.p !== pHf), { p: pHf, COP: c0.COP, T2: c0.T2 }].sort((x, y) => x.p - y.p) } : null };
   }
   const c = res.c, T0 = i.T0 + TK, { S, K } = sides(i, b);
