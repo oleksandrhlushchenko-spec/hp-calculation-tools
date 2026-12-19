@@ -19,6 +19,8 @@ export interface CPModule {
   getExceptionMessage?(e: unknown): string[];
   apply_simple_mixing_rule?(cas1: string, cas2: string, rule: string): void;
   get_fluid_param_string?(fluid: string, param: string): string;
+  /** CoolProp configuration keys as JSON (our build from 0.1.22 on) */
+  set_config_as_json_string?(json: string): void;
 }
 let CP: CPModule | null = null;
 /** a fresh instance of the module, for a restart after CoolProp has broken its memory */
@@ -31,7 +33,16 @@ export const PAIR: Record<'PT' | 'PQ' | 'QT' | 'HP' | 'PS', unknown> = { PT: nul
 /** phases as embind enum values (null when the module has no imposed-phase binding) */
 export const PHASE: { liq: unknown; gas: unknown; sc: unknown } = { liq: null, gas: null, sc: null };
 /** use the imposed phase on the single-phase runs of mixture isobars (switch for comparisons) */
-export const phaseOpt = { on: true };
+export const phaseOpt = { on: true, top: 0.97 };
+/** the (p, T) flash of a mixture takes a conclusive "stable" verdict of the stability analysis as it is (key
+ *  PT_FLASH_TRUST_STABLE_VERDICT of our CoolProp build, vendor/coolprop/pt_flash_trust_stable.patch): without it every
+ *  single-phase state within a few kelvin of a phase boundary also pays for a two-phase split that then fails */
+export const trustOpt = { on: true, bound: false };
+export function setTrust(on: boolean): void {
+  trustOpt.on = on; trustOpt.bound = false;
+  if (!CP?.set_config_as_json_string) return;
+  try { CP.set_config_as_json_string(JSON.stringify({ PT_FLASH_TRUST_STABLE_VERDICT: on })); trustOpt.bound = true; } catch { /* a build without the key */ }
+}
 
 /** wire an instantiated CoolProp module */
 export function setCP(m: CPModule, reload?: () => Promise<CPModule>): void {
@@ -41,6 +52,7 @@ export function setCP(m: CPModule, reload?: () => Promise<CPModule>): void {
   PAIR.PT = I.PT_INPUTS; PAIR.PQ = I.PQ_INPUTS; PAIR.QT = I.QT_INPUTS; PAIR.HP = I.HmassP_INPUTS; PAIR.PS = I.PSmass_INPUTS;
   const F = (m as any).phases;
   PHASE.liq = F?.iphase_liquid ?? null; PHASE.gas = F?.iphase_gas ?? null; PHASE.sc = F?.iphase_supercritical ?? null;
+  setTrust(trustOpt.on);
 }
 export const cpReady = () => CP !== null;
 export function cp(): CPModule {

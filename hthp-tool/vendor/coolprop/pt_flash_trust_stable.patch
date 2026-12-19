@@ -1,0 +1,42 @@
+diff --git a/include/CoolProp/detail/configuration_keys.h b/include/CoolProp/detail/configuration_keys.h
+index c923387..be95488 100644
+--- a/include/CoolProp/detail/configuration_keys.h
++++ b/include/CoolProp/detail/configuration_keys.h
+@@ -70,6 +70,9 @@
+       "If true, the library will always be reloaded, no matter what is currently loaded")                                                            \
+     X(FLOAT_PUNCTUATION, "FLOAT_PUNCTUATION", ".", "The first character of this string will be used as the separator between the number fraction.")  \
+     X(ENABLE_SUPERANCILLARIES, "ENABLE_SUPERANCILLARIES", true, "If true, the superancillary functions will be used for VLE of pure fluids")         \
++    X(PT_FLASH_TRUST_STABLE_VERDICT, "PT_FLASH_TRUST_STABLE_VERDICT", false,                                                                         \
++      "If true, the blind PT flash of a mixture takes a conclusive 'stable' verdict of the stability analysis as it is and does not attempt the "    \
++      "speculative Wilson-seeded two-phase split (several times faster beside a phase boundary; a non-conclusive verdict is still cross-checked)")   \
+     X(ENABLE_MELTING_CALORIC_HS, "ENABLE_MELTING_CALORIC_HS", true,                                                                                  \
+       "If true, HS_flash may seed the cold-compressed-liquid corner from the melting-line caloric Chebyshev (cascade leg 4). "                       \
+       "Set false to force the legacy fallback for that region. Default: true")                                                                       \
+diff --git a/src/Backends/Helmholtz/FlashRoutines.cpp b/src/Backends/Helmholtz/FlashRoutines.cpp
+index eabf65e..b82feb5 100644
+--- a/src/Backends/Helmholtz/FlashRoutines.cpp
++++ b/src/Backends/Helmholtz/FlashRoutines.cpp
+@@ -264,7 +264,10 @@ void FlashRoutines::PT_flash_mixtures(HelmholtzEOSMixtureBackend& HEOS) {
+         // EOS-based refinement and the verify below decide.  A genuinely single-phase point
+         // fails the Wilson test or the verify and falls back to single phase.  (Lever from
+         // jakobreichert's PR #2720.)
+-        if (!do_twophase) {
++        // PT_FLASH_TRUST_STABLE_VERDICT: a conclusive "stable" verdict is taken as it is (the split attempt below costs
++        // several times the stability analysis itself for every single-phase state within the error band of the
++        // Wilson estimate around a phase boundary); a non-conclusive verdict is cross-checked as before.
++        if (!do_twophase && !(get_config_bool(PT_FLASH_TRUST_STABLE_VERDICT) && !stability_tester.is_uncertain())) {
+             const bool uncertain = stability_tester.is_uncertain();
+             try {
+                 if (CoolProp::SaturationSolvers::guess_split_from_wilson(HEOS, o.x, o.y, o.rhomolar_liq, o.rhomolar_vap, o.z, HEOS.T(), HEOS.p(), 10,
+diff --git a/src/emscripten_interface.cxx b/src/emscripten_interface.cxx
+index 1a348f7..c891747 100644
+--- a/src/emscripten_interface.cxx
++++ b/src/emscripten_interface.cxx
+@@ -76,6 +76,7 @@ EMSCRIPTEN_BINDINGS(coolprop_bindings) {
+     function("get_global_param_string", &CoolProp::get_global_param_string);
+     function("get_fluid_param_string", &CoolProp::get_fluid_param_string);
+     function("apply_simple_mixing_rule", &CoolProp::apply_simple_mixing_rule);
++    function("set_config_as_json_string", &CoolProp::set_config_as_json_string);
+     function("get_mixture_binary_pair_data", &CoolProp::get_mixture_binary_pair_data);
+     function("add_fluids_as_JSON", &CoolProp::add_fluids_as_JSON);
+     function("get_parameter_index", &CoolProp::get_parameter_index);

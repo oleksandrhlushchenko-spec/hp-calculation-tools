@@ -21,6 +21,7 @@ const D: Record<string, [string, string]> = {
   'set.cores': ['Максимум потоків (ядер)', 'Maximum threads (cores)'], 'set.mem': ['Максимум пам’яті для підбору', 'Maximum memory for the search'],
   'set.auto': ['Авто', 'Auto'], 'set.dev': ['У цьому пристрої', 'This device'], 'set.lp': ['логічних процесорів', 'logical processors'],
   'set.devmem': ['пам’ять', 'memory'], 'set.devmem8': ['браузер не повідомляє більше 8 ГБ', 'the browser reports at most 8 GB'], 'set.nomem': ['браузер не повідомляє обсяг пам’яті', 'the browser does not report the memory'],
+  'w.calcerr': ['Частина пробних тисків під час пошуку оптимуму завершилась внутрішньою помилкою розрахунку: оптимум міг бути пропущений. Таких точок:', 'Some trial pressures of the optimum search ended with an internal calculation error: the optimum may have been missed. Such points:'],
   'w.pround': ['Тиски ізобар округлено (налаштування), крок, Па:', 'Isobar pressures rounded (settings), step, Pa:'],
   'set.pround': ['Тиск ізобар', 'Isobar pressure'], 'set.pround0': ['Точно', 'Exact'], 'set.pround100': ['Округлення до 0,1 кПа (каскад ~10 % швидше)', 'Rounded to 0.1 kPa (cascade ~10 % faster)'],
   'set.pround1000': ['Округлення до 1 кПа (каскад удвічі швидше)', 'Rounded to 1 kPa (cascade about twice as fast)'],

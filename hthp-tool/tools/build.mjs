@@ -11,6 +11,8 @@ await esbuild.build({ entryPoints: ['src/ui/app.ts'], bundle: true, format: 'iif
 let cpjs = readFileSync('vendor/coolprop/coolprop.js', 'utf8');
 cpjs = cpjs.replace('async function Module(moduleArg={})', 'async function CoolPropModule(moduleArg={})').replace(/export default Module;\s*$/, '').replace(/import\.meta\.url/g, '"https://coolprop.invalid/"');
 if (!cpjs.includes('CoolPropModule')) throw new Error('CoolProp loader: factory not found');
+// the loader must hold the method-caller patch (tools/patch_loader.mjs): without it every mixture leaks 2 MB
+if (!cpjs.includes('mcMemo')) throw new Error('CoolProp loader without the method-caller patch: run node tools/patch_loader.mjs');
 const js = (cpjs + '\n' + readFileSync('out/app.js', 'utf8')).replace(/<\/script/g, '<\\/script');
 const wasm = gzipSync(readFileSync('vendor/coolprop/coolprop.wasm'), { level: 9 }).toString('base64');
 const css = readFileSync('src/style.css', 'utf8');

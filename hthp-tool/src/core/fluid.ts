@@ -61,16 +61,34 @@ const STEP = 10;
 /** a time limit for a calculation (the refrigerant search): past it every flash fails at once, so a mixture on which
  *  CoolProp iterates very slowly ends quickly with an error instead of holding the search */
 const budget = { until: Infinity, hit: false };
+/** a finite limit starts the clock and clears the flag; Infinity ends the limit and leaves the flag to be read. Past a
+ *  limit still set nothing is cached: the states found then are failures of the limit, not of the fluid */
 export function timeLimit(ms: number): void { if (Number.isFinite(ms)) { budget.until = Date.now() + ms; budget.hit = false; } else budget.until = Infinity; }
 export const timeLimitHit = () => budget.hit;
+/** flashes are being cut off right now (the limit is set and passed): what they give is not kept in any table */
+const cut = () => budget.hit && budget.until !== Infinity;
 /** step to which the pressure of an isobar is rounded, Pa (0: exact): fewer distinct isobars where an optimizer tries
  *  many close pressures. Cascade of mixtures: 100 Pa about 10 % faster, COP within 5e-5; 1 kPa about half the time,
  *  COP within 0.03 %. A single cycle of a mixture is hardly faster, and at 1 kPa its optimum may move (R290/R601 90/10:
  *  COP −0.12 %) */
 let isoRound = 0;
+/** isobars are kept while the tables of all the fluids together stay under this number of nodes (five Float64 arrays,
+ *  40 bytes a node: about 50 MB in a worker). A cascade of two mixtures with an IHX builds 3000 isobars of some 160
+ *  nodes of one fluid; with fewer kept, the same inputs calculated again built most of them again. Over the budget the
+ *  fluid that holds the most nodes drops its isobars unused for the longest time */
+const ISO_NODES = 1.2e6;
+let isoNodes = 0;
+/** clock of the uses of isobars and fluids: a use stamps the object (one number written; moving the entry to the end of
+ *  its Map on every hit cost seconds in a cascade of pure fluids, which asks for a kept isobar millions of times) */
+let tick = 0;
+export const useTick = () => ++tick;
+/** nodes of the isobars kept by all the fluids, and the number of these fluids (diagnostics, tests) */
+export const isoMem = () => ({ nodes: isoNodes, fluids: LIVE.size, budget: ISO_NODES });
 export const setIsoRound = (q: number) => { isoRound = Number.isFinite(q) && q > 0 ? q : 0; };
 /** isobars built again on a fresh CoolProp state (rebuilt) and those still missing a part after it (gap) */
 export const isoStat = { rebuilt: 0, gap: 0 };
+/** saturated states solved again because the QT flash at the PQ temperature gave a pressure beside the given one */
+export const satStat = { fixed: 0 };
 /** an isobar with a saturation that lacks a node within 1.5 K above the dew or below the bubble temperature (inside its
  *  temperature range) */
 function isoGap(I: Isobar, Tlo: number, Thi: number): boolean {
@@ -83,6 +101,8 @@ function isoGap(I: Isobar, Tlo: number, Thi: number): boolean {
   return false;
 }
 export class Isobar {
+  /** when it was last asked for (useTick) */
+  used = 0;
   constructor(public p: number, public h: Float64Array, public T: Float64Array, public s: Float64Array, public d: Float64Array,
     public dTdh: Float64Array, public sat: Sat | null) {}
   private seg(h: number): number {
@@ -153,6 +173,37 @@ export class Isobar {
   get hMin() { return this.h[0]; }
   get hMax() { return this.h[this.h.length - 1]; }
 }
+/** coarse pressure grid of the blended isobars (ln p) and its switch (for comparisons) */
+const BLEND = 1e-2;
+export const blendOpt = { on: true };
+/** the part of a near-critical isobar inside the envelope from (p, T) flashes (switch for comparisons) */
+export const nearCritPT = { on: true };
+export const blendStat = { n: 0, exact: 0 };
+/** the isobar at p between two isobars with saturation, A below and B above it: the nodes of the nearer one, each
+ *  joined with the state of the other at the same subcooling (liquid), quality by enthalpy (two-phase) or superheat
+ *  (vapour); T, h, s and 1/rho linear in ln p. Saturation temperatures are nearly linear in ln p (their curvature
+ *  gives about 1e-4 K over a step of 1 % in pressure) */
+export function blendIso(A: Isobar, B: Isobar, p: number): Isobar | null {
+  const w = Math.log(p / A.p) / Math.log(B.p / A.p), nearA = w < 0.5, M = nearA ? A : B, O = nearA ? B : A, u = nearA ? w : 1 - w;
+  const sm = M.sat!, so = O.sat!, n = M.h.length, mix = (a: number, b: number) => a + u * (b - a);
+  const H = new Float64Array(n), T = new Float64Array(n), S = new Float64Array(n), D = new Float64Array(n), G = new Float64Array(n);
+  const tp = new Uint8Array(n), e = 20;
+  for (let j = 0; j < n; j++) {
+    const h = M.h[j];
+    let ho: number, To: number, go = 0;
+    if (h < sm.hb - 1e-6) { To = so.Tb + (M.T[j] - sm.Tb); ho = Math.min(O.hT(To), so.hb); To = O.Th(ho); go = (To - O.Th(ho - e)) / e; }
+    else if (h > sm.hd + 1e-6) { To = so.Td + (M.T[j] - sm.Td); ho = Math.max(O.hT(To), so.hd); To = O.Th(ho); go = (O.Th(ho + e) - To) / e; }
+    else { tp[j] = 1; ho = so.hb + (h - sm.hb) / (sm.hd - sm.hb) * (so.hd - so.hb); To = O.Th(ho); }
+    H[j] = mix(h, ho); T[j] = mix(M.T[j], To); S[j] = mix(M.s[j], O.sh(ho)); D[j] = 1 / mix(1 / M.d[j], 1 / O.dh(ho));
+    G[j] = tp[j] ? 0 : mix(M.dTdh[j], go);
+    if (j > 0 && !(H[j] > H[j - 1])) return null;
+  }
+  // inside the dome the slope from the neighbouring two-phase nodes, as in the isobar itself
+  for (let k = 0; k < n; k++) if (tp[k]) { const a = k > 0 && tp[k - 1] ? k - 1 : k, b = k + 1 < n && tp[k + 1] ? k + 1 : k; G[k] = b > a ? (T[b] - T[a]) / (H[b] - H[a]) : 0; }
+  const sat: Sat = { p, Tb: mix(sm.Tb, so.Tb), Td: mix(sm.Td, so.Td), hb: mix(sm.hb, so.hb), hd: mix(sm.hd, so.hd), sb: mix(sm.sb, so.sb), sd: mix(sm.sd, so.sd),
+    db: 1 / mix(1 / sm.db, 1 / so.db), dd: 1 / mix(1 / sm.dd, 1 / so.dd) };
+  return new Isobar(p, H, T, S, D, G, sat);
+}
 function herm(t: number, y0: number, y1: number, m0: number, m1: number): number {
   const t2 = t * t, t3 = t2 * t;
   return (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) * y1 + (t3 - t2) * m1;
@@ -187,14 +238,69 @@ function estimatePairs(names: string[]): boolean {
 /** counters of the imposed-phase runs (diagnostics) */
 export const phStat = { runs: 0, drop: 0, mism: 0 };
 
+const LIVE = new Set<Fluid>();
+
 export class Fluid {
   readonly spec: FluidSpec; readonly name: string; readonly pure: boolean;
   AS: CPState;
-  readonly Tc: number; readonly pc: number;        // critical point, K / Pa (NaN when the mixture solver fails)
+  /** when the cache of fluids last gave it out (useTick) */
+  used = 0;
+  readonly pc: number;                             // critical pressure, Pa (NaN when the mixture solver fails)
+  private tc: number | undefined;
+  /** critical temperature, K (NaN when the mixture solver fails). For a mixture CoolProp traces the critical points
+   *  again for every call (10-60 ms each for T_critical and p_critical); the cycles need the pressure only, so the
+   *  temperature of a mixture is found when something first asks for it (the diagrams) */
+  get Tc(): number {
+    if (this.tc === undefined) { let T = NaN; try { T = this.AS.T_critical(); } catch { /* not found */ } this.tc = T; }
+    return this.tc;
+  }
   readonly Tlo: number; readonly Thi: number;      // range of the tables, K
   private isoC = new Map<string, Isobar>();
+  private nodes = 0;
+  /** keep an isobar (exact or blended) and hold the budget of all the fluids */
+  private keep(m: Map<string, Isobar>, key: string, I: Isobar): void {
+    I.used = ++tick;
+    m.set(key, I); this.nodes += I.h.length; isoNodes += I.h.length;
+    // over the budget: the fluid with the most nodes drops its isobars unused for the longest time, down to 90 % of
+    // the budget (one pass over its tables for many isobars to come)
+    for (let k = 0; k < 16 && isoNodes > ISO_NODES; k++) {
+      let big: Fluid = this;
+      for (const f of LIVE) if (f.nodes > big.nodes) big = f;
+      if (!big.trim(I)) break;
+    }
+  }
+  private trim(kept: Isobar): boolean {
+    const all: [Map<string, Isobar>, string, Isobar][] = [];
+    for (const m of [this.blC, this.isoC]) for (const [k, J] of m) if (J !== kept) all.push([m, k, J]);
+    all.sort((a, b) => a[2].used - b[2].used);
+    let n = 0;
+    for (const [m, k, J] of all) {
+      if (isoNodes <= 0.9 * ISO_NODES) break;
+      m.delete(k); this.nodes -= J.h.length; isoNodes -= J.h.length; n++;
+    }
+    return n > 0;
+  }
+  /** free the CoolProp state and the tables (the fluid leaves the cache) */
+  dispose(): void {
+    LIVE.delete(this); isoNodes -= this.nodes; this.nodes = 0;
+    this.isoC.clear(); this.blC.clear(); this.satC.clear(); this.pdC.clear(); this.ptC.clear();
+    try { (this.AS as unknown as { delete?: () => void }).delete?.(); } catch { /* already gone (a new CoolProp module) */ }
+  }
   private satC = new Map<number, Sat | null>();
   private pdC = new Map<number, number>();
+  /** unimposed (p, T) flashes of the checks beside the saturation line: the check of a saturated state (satQ) and the
+   *  check of the end node of an imposed-phase run ask for the same state, which costs 0.5-5 ms on a mixture */
+  private ptC = new Map<string, { h: number; s: number; d: number; cp: number } | null>();
+  private ptU(p: number, T: number): { h: number; s: number; d: number; cp: number } | null {
+    const key = p + '|' + T;
+    let r = this.ptC.get(key);
+    if (r !== undefined) return r;
+    r = this.pT(p, T);
+    if (cut()) return r;
+    if (this.ptC.size > 256) this.ptC.delete(this.ptC.keys().next().value!);
+    this.ptC.set(key, r);
+    return r;
+  }
   flashes = 0;
   /** some binary pair of the mixture has no CoolProp data and runs on the estimated linear rule */
   readonly bipEst: boolean;
@@ -213,9 +319,10 @@ export class Fluid {
     }
     this.AS = AS; this.make = make;
     this.bipEst = !this.pure && names.some((a, k) => names.slice(k + 1).some(b => EST.has(pairKey(a, b))));
-    let Tc = NaN, pc = NaN;
-    try { Tc = this.AS.T_critical(); pc = this.AS.p_critical(); } catch { /* mixture critical point not found */ }
-    this.Tc = Tc; this.pc = pc;
+    let pc = NaN;
+    try { pc = this.AS.p_critical(); } catch { /* mixture critical point not found */ }
+    this.pc = pc;
+    if (this.pure) void this.Tc;
     let tmin = Tlo;
     try { tmin = Math.max(Tlo, this.AS.Tmin() + 2); } catch { /* keep */ }
     // CO2 freezes above its triple point (216.6 K) at a temperature that rises with pressure (219.6 K at 150 bar,
@@ -224,7 +331,9 @@ export class Fluid {
     if (names.includes('CarbonDioxide')) tmin = Math.max(tmin, 224);
     this.Tlo = tmin; this.Thi = Thi;
     // a mixture without binary data fails on its first flash: test it here
-    try { this.AS.update(PAIR.PT, 1e5, 300); } catch (e) { throw new FluidError(cpErr(e)); }
+    try { this.AS.update(PAIR.PT, 1e5, 300); }
+    catch (e) { const m = cpErr(e); try { (this.AS as unknown as { delete?: () => void }).delete?.(); } catch { /* ignore */ } throw new FluidError(m); }
+    LIVE.add(this);
   }
   private up(pair: unknown, a: number, b: number): boolean {
     this.flashes++;
@@ -242,7 +351,7 @@ export class Fluid {
       const b = this.satQ(p, 0), d = b ? this.satQ(p, 1) : null;
       if (b && d && d.h > b.h + 1 && d.T >= b.T - 1e-6) r = { p, Tb: b.T, Td: d.T, hb: b.h, hd: d.h, sb: b.s, sd: d.s, db: b.d, dd: d.d };
     }
-    this.satC.set(key, r);
+    if (!cut()) this.satC.set(key, r);
     return r;
   }
   /** one saturated state (q = 0 bubble, 1 dew). A PQ flash of a mixture now and then lands on a wrong root (a
@@ -256,32 +365,45 @@ export class Fluid {
     // beside the saturated state the fluid is single phase: liquid below the bubble point, vapour above the dew point
     const near = (x: { T: number; h: number }) => {
       const dT = q === 0 ? -0.2 : 0.2;
-      if (!this.up(PAIR.PT, p, x.T + dT)) return true;
-      let c = NaN; try { c = this.AS.cpmass(); } catch { /* two-phase */ }
-      const h = this.AS.hmass();
+      const u = this.ptU(p, x.T + dT);
+      if (!u) return true;
+      const c = u.cp, h = u.h;
       return Math.abs(h - x.h) < 3e3 + Math.abs(dT) * (Number.isFinite(c) && c > 0 ? c : 5e3);
     };
     const cr = this.envCross(p), Te = cr.length === 2 ? (q === 0 ? Math.min(...cr) : Math.max(...cr)) : NaN;
-    if (pq && (!Number.isFinite(Te) || Math.abs(pq.T - Te) < 4) && near(pq)) return pq;
+    // secant on the temperature: QT flash pressure equal to p
+    const secant = (Ts: number, span: number): { T: number; h: number; s: number; d: number } | null => {
+      let T0 = Ts, T1 = Ts + 0.5, f0 = NaN, f1 = NaN;
+      if (this.up(PAIR.QT, q, T0)) f0 = Math.log(this.AS.p() / p);
+      if (this.up(PAIR.QT, q, T1)) f1 = Math.log(this.AS.p() / p);
+      for (let k = 0; k < 12 && Number.isFinite(f0) && Number.isFinite(f1) && f1 !== f0; k++) {
+        const T2 = T1 - f1 * (T1 - T0) / (f1 - f0);
+        if (!Number.isFinite(T2) || Math.abs(T2 - Ts) > span) break;
+        T0 = T1; f0 = f1; T1 = T2;
+        if (!this.up(PAIR.QT, q, T1)) break;
+        f1 = Math.log(this.AS.p() / p);
+        if (Math.abs(f1) < 1e-7) { const x = st(); return near(x) ? x : null; }
+      }
+      return null;
+    };
+    if (pq && (!Number.isFinite(Te) || Math.abs(pq.T - Te) < 4) && near(pq)) {
+      // the PQ flash now and then returns a temperature a few tenths of a kelvin to 4 K off (a round value in kelvin,
+      // or the temperature of the state before it): close enough to pass the two checks above, but the QT flash at
+      // that temperature gives a pressure beside p. (A QT flash that fails or lands far away says nothing: the dew
+      // flash by temperature has wrong roots of its own at low pressures.) The state is then solved by QT flashes
+      let d = NaN;
+      if (this.up(PAIR.QT, q, pq.T)) d = this.AS.p() / p - 1;
+      if (!(Math.abs(d) > 1e-4 && Math.abs(d) < 0.3)) return pq;
+      satStat.fixed++;
+      return secant(pq.T, 8) ?? pq;
+    }
     if (!Number.isFinite(Te)) return pq && near(pq) ? pq : null;
     // the envelope itself can be wrong (some ternary mixtures): a PQ state that the QT flash at its temperature
     // reproduces, and that matches the single-phase state beside it, stands on its own (away from the critical region,
     // where wrong roots are common)
     const env = this.envelope(), pTop = env ? Math.max(...env.p) : Infinity;
     if (pq && p < 0.85 * pTop && near(pq) && this.up(PAIR.QT, q, pq.T) && Math.abs(this.AS.p() / p - 1) < 1e-3 && Math.abs(this.AS.hmass() - pq.h) < 1e3) return pq;
-    // secant on the temperature: QT flash pressure equal to p
-    let T0 = Te, T1 = Te + 0.5, f0 = NaN, f1 = NaN;
-    if (this.up(PAIR.QT, q, T0)) f0 = Math.log(this.AS.p() / p);
-    if (this.up(PAIR.QT, q, T1)) f1 = Math.log(this.AS.p() / p);
-    for (let k = 0; k < 12 && Number.isFinite(f0) && Number.isFinite(f1) && f1 !== f0; k++) {
-      const T2 = T1 - f1 * (T1 - T0) / (f1 - f0);
-      if (!Number.isFinite(T2) || Math.abs(T2 - Te) > 30) break;
-      T0 = T1; f0 = f1; T1 = T2;
-      if (!this.up(PAIR.QT, q, T1)) break;
-      f1 = Math.log(this.AS.p() / p);
-      if (Math.abs(f1) < 1e-7) { const x = st(); return near(x) ? x : null; }
-    }
-    return null;
+    return secant(Te, 30);
   }
   /** dew pressure at a temperature (K); NaN above the critical temperature or when the flash fails */
   pDew(T: number): number {
@@ -289,7 +411,7 @@ export class Fluid {
     if (this.pdC.has(key)) return this.pdC.get(key)!;
     let p = NaN;
     if (!(this.pure && T >= this.Tc - 0.01) && this.up(PAIR.QT, 1, T)) p = this.AS.p();
-    this.pdC.set(key, p);
+    if (!cut()) this.pdC.set(key, p);
     return p;
   }
   /** bubble pressure at a temperature (K) */
@@ -310,20 +432,38 @@ export class Fluid {
     if (!ok) return NaN;
     try { const v = this.AS.viscosity(); return Number.isFinite(v) && v > 0 ? v : NaN; } catch { return NaN; }
   }
-  /** the isobar at p. `Tcap` (K) limits it to the low-temperature part (evaporator), which is much cheaper */
-  iso(p: number, Tcap?: number): Isobar {
+  private blC = new Map<string, Isobar>();
+  /** the isobar at p. `Tcap` (K) limits it to the low-temperature part (evaporator), which is much cheaper.
+   *  `blend` (search mode of the optimizers, mixtures): the isobar between the two nearest nodes of a coarse pressure
+   *  grid (step BLEND in ln p) is blended from the isobars of these nodes, which are built once and shared by all the
+   *  trial pressures between them */
+  iso(p: number, Tcap?: number, blend = false): Isobar {
+    if (blend && blendOpt.on && !this.pure && isoRound === 0) {
+      const k = Math.floor(Math.log(p) / BLEND + 1e-7), pa = Math.exp(k * BLEND), pb = Math.exp((k + 1) * BLEND);
+      if (p / pa - 1 < 1e-9) return this.iso(pa, Tcap);
+      const cap = Tcap === undefined ? this.Thi : Math.min(this.Thi, Math.ceil(Tcap / 5) * 5 + 5), key = p.toPrecision(12) + '|' + cap;
+      const hit = this.blC.get(key);
+      if (hit) { hit.used = ++tick; return hit; }
+      const A = this.iso(pa, Tcap), B = this.iso(pb, Tcap);
+      const env = this.envelope(), pTop = env ? Math.max(...env.p) : NaN;
+      if (A.sat && B.sat && pb < 0.8 * pTop && A.h.length > 8 && B.h.length > 8) {
+        const r = blendIso(A, B, p);
+        if (r) { if (!cut()) this.keep(this.blC, key, r); blendStat.n++; return r; }
+      }
+      blendStat.exact++;
+    }
     if (isoRound > 0) p = Math.max(isoRound, Math.round(p / isoRound) * isoRound);
     const cap = Tcap === undefined ? this.Thi : Math.min(this.Thi, Math.ceil(Tcap / 5) * 5 + 5);
     const key = Math.round(p) + '|' + cap;
     let r = this.isoC.get(key);
-    if (r) return r;
+    if (r) { r.used = ++tick; return r; }
     // a full isobar also serves a capped request
-    const full = this.isoC.get(Math.round(p) + '|' + this.Thi);
-    if (full) return full;
+    const kf = Math.round(p) + '|' + this.Thi, full = this.isoC.get(kf);
+    if (full) { full.used = ++tick; return full; }
     r = this.build(p, cap);
     beat();
-    if (this.isoC.size > 1500) this.isoC.delete(this.isoC.keys().next().value!);
-    this.isoC.set(key, r);
+    // an isobar cut short by the time limit is not kept
+    if (!cut()) this.keep(this.isoC, key, r);
     return r;
   }
   private env: { p: number[]; T: number[]; h: number[]; s: number[]; Q: number[] } | null | undefined;
@@ -393,7 +533,7 @@ export class Fluid {
       const n = seg.length;
       for (let k = 0; k < n; k++) {
         if (!(k === 0 || k === n - 1)) continue;
-        const q = seg[k], f = one(q.T);
+        const q = seg[k], u = this.ptU(p, q.T), f = u && Number.isFinite(u.cp) && u.cp > 0 && Number.isFinite(u.h) ? u : null;
         if (!f || Math.abs(f.h - q.h) > 1e-9 * Math.abs(q.h) + 1e-3) { phStat.mism++; return run0(Ta, Tb, hLo, hHi); }
       }
       return seg;
@@ -411,7 +551,7 @@ export class Fluid {
           out.push(seg[k]);
           const a = seg[k], b = seg[k + 1];
           if (!b) continue;
-          const big = b.h - a.h > 12e3 || Math.max(a.c, b.c) / Math.min(a.c, b.c) > 1.25;
+          const big = b.h - a.h > 30e3 || Math.max(a.c, b.c) / Math.min(a.c, b.c) > 1.25;
           if (big && b.T - a.T > 0.02) { const m = one((a.T + b.T) / 2); if (m && m.h > a.h && m.h < b.h) { out.push(m); added = true; } else st.drop++; }
         }
         seg = out;
@@ -423,12 +563,15 @@ export class Fluid {
     if (sat) {
       // liquid, two-phase from PQ flashes (h and s linear in quality for a pure fluid, a smooth T(h) for a mixture), vapour
       const env = this.pure ? null : this.envelope(), pTop = env ? Math.max(...env.p) : NaN;
-      const imp = !this.pure && phaseOpt.on && PHASE.liq !== null && typeof this.AS.specify_phase === 'function' && p < 0.8 * pTop;
+      const imp = !this.pure && phaseOpt.on && PHASE.liq !== null && typeof this.AS.specify_phase === 'function' && p < phaseOpt.top * pTop;
       const liq = run(this.Tlo, Math.min(Thi, sat.Tb - (this.pure ? 0.01 : 0.2)), -Infinity, sat.hb, imp ? PHASE.liq : null);
       const tp: N[] = [];
       const nq = this.pure ? 1 : 12;
       for (let k = 0; k <= nq; k++) {
-        if (this.up(PAIR.PQ, p, k / nq)) tp.push({ T: this.AS.T(), h: this.AS.hmass(), s: this.AS.smass(), d: this.AS.rhomass(), c: NaN });
+        // the ends are the saturation states already found
+        if (k === 0) tp.push({ T: sat.Tb, h: sat.hb, s: sat.sb, d: sat.db, c: NaN });
+        else if (k === nq) tp.push({ T: sat.Td, h: sat.hd, s: sat.sd, d: sat.dd, c: NaN });
+        else if (this.up(PAIR.PQ, p, k / nq)) tp.push({ T: this.AS.T(), h: this.AS.hmass(), s: this.AS.smass(), d: this.AS.rhomass(), c: NaN });
       }
       const vap = run(Math.max(this.Tlo, sat.Td + (this.pure ? 0.01 : 0.2)), Thi, sat.hd, Infinity, imp ? PHASE.gas : null);
       nodes = [...liq, ...tp, ...vap];
@@ -442,9 +585,18 @@ export class Fluid {
         const ha = liq.length ? liq[liq.length - 1].h : NaN, hb = vap.length ? vap[0].h : NaN;
         const mid: N[] = [];
         if (Number.isFinite(ha) && Number.isFinite(hb) && hb > ha) {
-          for (let k = 1; k < 14; k++) {
-            const h = ha + (hb - ha) * k / 14;
-            if (this.up(PAIR.HP, h, p)) mid.push({ T: this.AS.T(), h, s: this.AS.smass(), d: this.AS.rhomass(), c: NaN });
+          // by (p, T) flashes between the two crossings (a (p, h) flash is 10-15 times slower there: it iterates on
+          // such flashes); where fewer than half of them give a state inside, by (p, h) flashes as before
+          if (nearCritPT.on && Tb > Ta) for (let k = 1; k < 14; k++) {
+            const T = Ta + (Tb - Ta) * k / 14, q = this.pT(p, T);
+            if (q && Number.isFinite(q.h) && q.h > ha && q.h < hb && (!mid.length || q.h > mid[mid.length - 1].h)) mid.push({ T, h: q.h, s: q.s, d: q.d, c: NaN });
+          }
+          if (mid.length < 7) {
+            mid.length = 0;
+            for (let k = 1; k < 14; k++) {
+              const h = ha + (hb - ha) * k / 14;
+              if (this.up(PAIR.HP, h, p)) mid.push({ T: this.AS.T(), h, s: this.AS.smass(), d: this.AS.rhomass(), c: NaN });
+            }
           }
         }
         nodes = [...liq, ...mid, ...vap];

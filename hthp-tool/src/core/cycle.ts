@@ -7,7 +7,7 @@
 //  chainC  - N machines, evaporators in parallel on the source, gas coolers / condensers in series on the sink
 // Heat exchangers are counterflow with a minimum temperature approach (pinch); every heat exchanger profile is checked
 // along its whole length. Pressure drops are neglected. Units inside: K, Pa, J/kg, W; inputs in C, bar, kW.
-import { Fluid, Isobar, Water, TK, specName, setIsoRound, timeLimit, timeLimitHit, type FluidSpec } from './fluid';
+import { Fluid, Isobar, Water, TK, specName, specKey, normSpec, useTick, setIsoRound, timeLimit, timeLimitHit, type FluidSpec } from './fluid';
 import { cpGen } from './cp';
 import { airSide, airHeat, airRhAt, steamSide, vAir, type Side } from './media';
 import { cmpById, cmpAt, cmpList, cmpOwn, inEnv, type Cmp } from './comp';
@@ -115,22 +115,34 @@ function wProfile(Tcold: number, Thot: number): (f: number) => number {
 
 // ---------------------------------------------------------------- fluids
 const FL = new Map<string, Fluid>();
+const KEYS = new WeakMap<FluidSpec, { key: string; ids: string[]; w: number[] }>();
 let flGen = -1;
 export function fluidOf(spec: FluidSpec): Fluid {
   // a new CoolProp instance (after a failure): the states of the old one are gone
-  if (flGen !== cpGen) { FL.clear(); flGen = cpGen; }
-  const key = JSON.stringify(spec);
+  if (flGen !== cpGen) { for (const f of FL.values()) f.dispose(); FL.clear(); flGen = cpGen; }
+  // the key of the fluid as the Fluid itself holds it (normalised): the given spec and Fluid.spec name the same entry.
+  // The key of a spec object is worked out once (the cycle asks for its fluids in inner loops)
+  // (and checked against the components and fractions it was made from: a spec object may be changed in place)
+  let m = KEYS.get(spec);
+  if (!m || m.ids.length !== spec.ids.length || m.w.length !== spec.w.length || m.ids.some((x, k) => x !== spec.ids[k]) || m.w.some((x, k) => x !== spec.w[k])) {
+    m = { key: specKey(normSpec(spec)), ids: [...spec.ids], w: [...spec.w] }; KEYS.set(spec, m);
+  }
+  const key = m.key;
   let f = FL.get(key);
-  if (!f) {
-    f = new Fluid(spec); FL.set(key, f);
-    // the oldest fluid leaves the cache and frees its CoolProp state (the search of a refrigerant creates many)
-    if (FL.size > 8) { const k0 = FL.keys().next().value!, f0 = FL.get(k0)!; FL.delete(k0); try { (f0.AS as unknown as { delete?: () => void }).delete?.(); } catch { /* already gone */ } }
+  if (f) { f.used = useTick(); return f; }
+  f = new Fluid(spec); f.used = useTick(); FL.set(key, f);
+  // the fluid unused for the longest time leaves the cache and frees its CoolProp state (the search of a refrigerant
+  // creates many); the fluids of the running calculation are the latest used
+  if (FL.size > 8) {
+    let k0 = '', u0 = Infinity;
+    for (const [k, g] of FL) if (g.used < u0) { u0 = g.used; k0 = k; }
+    const f0 = FL.get(k0)!; FL.delete(k0); f0.dispose();
   }
   return f;
 }
 /** forget every fluid (their tables may hold failures, e.g. after a time limit) */
 export function clearFluids(): void {
-  for (const f of FL.values()) try { (f.AS as unknown as { delete?: () => void }).delete?.(); } catch { /* already gone */ }
+  for (const f of FL.values()) f.dispose();
   FL.clear();
 }
 
@@ -197,6 +209,15 @@ let GRID = 0;
 // place of the golden section and the bisections (one new pressure per step) the parallel optimizer narrows its
 // bracket with K pressures at a time.
 export class NeedBatch { constructor(public key: string, public ps: number[]) {} }
+/** trial points of the optimizers that ended with an error other than a refusal of the cycle (Fail): a programme or
+ *  CoolProp error. The optimizers take such a point for one without a solution and go on, so a result may come out
+ *  with its optimum missed: the result then carries the warning w.calcerr */
+const calcErr = { n: 0, msg: '' };
+export const calcErrors = () => ({ ...calcErr });
+function noteErr(e: unknown): void {
+  if (e instanceof Fail || e instanceof NeedBatch) return;
+  calcErr.n++; calcErr.msg ||= String((e as Error)?.message ?? e).slice(0, 200);
+}
 export interface ParCtx { k: number; pre: Map<string, Map<number, unknown>> }
 let PAR: ParCtx | null = null;
 export const setPar = (c: ParCtx | null) => { PAR = c; };
@@ -206,13 +227,17 @@ function polish<T extends { COP: number; T2: number }>(fn: (p: number) => T, p0:
   try {
     const o = optimize(fn, p0 / (1 + d), Math.min(p0 * (1 + d), pHi), 2, 1e-4, false, pkey);
     return o.best.COP >= best0.COP - 1e-9 ? { p: o.p, best: o.best } : { p: p0, best: best0 };
-  } catch (e) { if (e instanceof NeedBatch) throw e; return { p: p0, best: best0 }; }
+  } catch (e) { if (e instanceof NeedBatch) throw e; noteErr(e); return { p: p0, best: best0 }; }
 }
 function evapSolve(f: Fluid, h4: number, src: (x: number) => number, out: EvOut, dT: number, full: boolean, hint?: number, Tfix?: number): Evap {
   const Thot = src(1), Tcold = src(0), SH = shOf(out);
   const cap = full ? undefined : Thot + 10;
-  const test = (pe: number): number => {
-    const I = f.iso(pe, cap), s = I.sat;
+  // search mode: the evaporator isobars of a mixture are blended from those of a coarse pressure grid
+  const bl = GRID > 0 && Tfix === undefined;
+  // (the upper bound pHi puts the outlet exactly at the source inlet minus the approach: tested on its own isobar,
+  // where the difference is zero to rounding; on a blended one it would be ±1e-3 K and the bound would be lost)
+  const test = (pe: number, exact = false): number => {
+    const I = f.iso(pe, cap, bl && !exact), s = I.sat;
     if (!s) return -1e3;
     const h1e = outH(I, s, out);
     if (!(h1e > h4 + 1)) return -1e3;
@@ -235,11 +260,11 @@ function evapSolve(f: Fluid, h4: number, src: (x: number) => number, out: EvOut,
   if (wet && Number.isFinite(f.pc)) pHi = Math.min(pHi, f.pc * 0.995);
   let pLo = f.pDew(Math.max(f.Tlo + 3, Tcold - dT - 60));
   if (!Number.isFinite(pHi) || !Number.isFinite(pLo) || pLo >= pHi) throw new Fail('err.evap');
-  if (test(pHi) >= 0) return finish(pHi);
+  if (test(pHi, true) >= 0) return finish(pHi, true);
   if (wet && test(pLo) < 0) {
     // a wet outlet: at low pressures the throttled refrigerant may be drier than the outlet quality, so the solutions
     // start at the lowest pressure at which the outlet is still drier than the inlet (found by bisection)
-    const drier = (p: number) => { const I = f.iso(p, cap), sx = I.sat; return !!sx && outH(I, sx, out) > h4 + 1; };
+    const drier = (p: number) => { const I = f.iso(p, cap, bl), sx = I.sat; return !!sx && outH(I, sx, out) > h4 + 1; };
     if (!drier(pLo) && drier(pHi)) {
       const snap = (p: number) => (GRID > 0 ? Math.exp(Math.ceil(Math.log(p) / GRID) * GRID) : p);
       let a = pLo, c = pHi;
@@ -250,7 +275,7 @@ function evapSolve(f: Fluid, h4: number, src: (x: number) => number, out: EvOut,
   }
   if (test(pLo) < 0) {
     // the throttled refrigerant is vapour already at the lowest pressure: the gas cooler outlet is too hot
-    const I = f.iso(pLo, cap), sl = I.sat;
+    const I = f.iso(pLo, cap, bl), sl = I.sat;
     if (sl && !(outH(I, sl, out) > h4 + 1)) throw new Fail('err.thrv');
     throw new Fail('err.evap');
   }
@@ -300,8 +325,8 @@ function evapSolve(f: Fluid, h4: number, src: (x: number) => number, out: EvOut,
     else { pHi = pt; gHi = g; if (side === -1) gLo /= 2; side = -1; }
   }
   return finish(pLo);
-  function finish(pe: number): Evap {
-    const I = f.iso(pe, cap), s = I.sat!;
+  function finish(pe: number, exact = false): Evap {
+    const I = f.iso(pe, cap, bl && !exact), s = I.sat!;
     return { pe, I, h1e: outH(I, s, out), Te: s.Td };
   }
 }
@@ -435,7 +460,7 @@ function ecoAt(o: MOpts, b: Bounds, pc: number, hint?: { pe?: number }): Mach {
     const ev0 = machineGeo(o, b, pc, hint);
     const lo = Math.log(ev0.pe * 1.05), hi = Math.log(Math.min(pc * 0.95, Number.isFinite(f.pc) ? f.pc * 0.97 : pc * 0.95));
     if (!(hi > lo)) return ev0;
-    const cop = (lp: number) => { try { return ecoFixed(o, b, pc, Math.exp(lp), hint).COP; } catch { return -1; } };
+    const cop = (lp: number) => { try { return ecoFixed(o, b, pc, Math.exp(lp), hint).COP; } catch (e) { noteErr(e); return -1; } };
     let a = lo, c = hi, g = 0.381966, x1 = a + g * (c - a), x2 = c - g * (c - a), f1 = cop(x1), f2 = cop(x2);
     for (let k = 0; k < 26 && c - a > 1e-4; k++) {
       if (f1 >= f2) { c = x2; x2 = x1; f2 = f1; x1 = a + g * (c - a); f1 = cop(x1); } else { a = x1; x1 = x2; f1 = f2; x2 = c - g * (c - a); f2 = cop(x2); }
@@ -535,8 +560,9 @@ function optimize<T extends { COP: number; T2: number }>(fn: (p: number) => T, p
   const ev = (p0: number): T | null => {
     const p = snap(p0);
     let r = memo.get(p);
-    if (r === undefined && pre) { if (!pre.has(p)) throw new NeedBatch(pkey!, [p]); r = pre.get(p) as T | string; }
-    if (r === undefined) { try { r = fn(p); } catch (e) { r = e instanceof Fail ? e.code : 'err.calc'; } }
+    // (a point evaluated elsewhere that ended with such an error comes back as 'err.calc')
+    if (r === undefined && pre) { if (!pre.has(p)) throw new NeedBatch(pkey!, [p]); r = pre.get(p) as T | string; if (r === 'err.calc') calcErr.n++; }
+    if (r === undefined) { try { r = fn(p); } catch (e) { if (e instanceof NeedBatch) throw e; noteErr(e); r = e instanceof Fail ? e.code : 'err.calc'; } }
     memo.set(p, r);
     return typeof r === 'string' ? null : r;
   };
@@ -636,6 +662,9 @@ function optimize<T extends { COP: number; T2: number }>(fn: (p: number) => T, p
   need([Math.exp((a + c) / 2)]);
   let p = snap(Math.exp((a + c) / 2)), best = ev(p);
   if (!best || best.COP < bc) { p = snap(ps[bi]); best = ev(p)!; }
+  // the best of all the pressures tried: where the COP is not smooth to the last digits (inner optimizations of a
+  // cascade) the last bracket may hold less than a pressure met on the way
+  for (const [q, r] of memo) if (typeof r !== 'string' && r.COP > best.COP) { p = q; best = r; }
   // a narrow window of solutions (few scan points in it): the chart gets it in detail, out to the failing neighbours
   if (extras) {
     const okK = ps.map((q, k) => (ev(q) ? k : -1)).filter(k => k >= 0);
@@ -731,10 +760,10 @@ function machine(i: Inputs, o: MOpts, b: Bounds, pFixed: number | null, around?:
     try {
       const opt = searchMode(mix, () => optimize(fn, lo, hi, 6, 2e-5, false));
       if (opt.p > lo * 1.012 && (opt.p < hi / 1.012 || hi >= pMax)) return fin(opt);
-    } catch { /* full range */ }
+    } catch (e) { if (e instanceof NeedBatch) throw e; noteErr(e); /* full range */ }
   }
   // a first evaporating pressure for the lower bound of the scan
-  const pe0 = (() => { try { return evapSolve(o.f, o.f.iso(pMax).hT(b.sink(0) + o.dTc), b.src, o.SH, o.dTe, false, undefined, b.Te).pe; } catch { return 1e5; } })();
+  const pe0 = (() => { try { return evapSolve(o.f, o.f.iso(pMax).hT(b.sink(0) + o.dTc), b.src, o.SH, o.dTe, false, undefined, b.Te).pe; } catch (e) { noteErr(e); return 1e5; } })();
   return fin(searchMode(mix, () => optimize(fn, pLow(o.f, b.sink(0) + o.dTc, pe0), pMax, 24, 2e-5, true, pkey)));
 }
 
@@ -801,9 +830,17 @@ export function casTable(i: Inputs, circ: 'L' | 'H', spec: FluidSpec, lim = Infi
   return T.map(Tc => {
     // a time limit for each point (the search): a point that runs out of it counts as failed
     timeLimit(lim);
-    try { return searchMode(!f.pure, () => (circ === 'L' ? casLowAt(i, f, b, Tc) : casHighAt(i, f, b, Tc))); }
-    catch (e) { return timeLimitHit() ? 'sel.slowmix' : e instanceof Fail ? e.code : 'err.calc'; }
+    let r: CasPt | string;
+    try { r = searchMode(!f.pure, () => (circ === 'L' ? casLowAt(i, f, b, Tc) : casHighAt(i, f, b, Tc))); }
+    catch (e) { r = e instanceof Fail ? e.code : 'err.calc'; }
     finally { timeLimit(Infinity); }
+    if (!Number.isFinite(lim) || !timeLimitHit()) return r;
+    // the limit was reached: a result that came out all the same rests on flashes cut off by it (the optimizer takes
+    // them for pressures without a solution), and the tables of the fluid hold these failures: the point counts as
+    // slow and the next one starts on a new fluid
+    clearFluids();
+    try { f = fluidOf(spec); } catch { /* the points left fail on the old one */ }
+    return 'sel.slowmix';
   });
 }
 /** the COP of a cascade from its circuits at one cascade temperature */
@@ -829,7 +866,9 @@ export interface Solved { r: Result; sweep: SweepPt[] | null; popt: number | nul
 
 export function solve(i: Inputs): Solved {
   setIsoRound(i.pRound ?? 0);
+  calcErr.n = 0; calcErr.msg = '';
   const s = solve0(i);
+  if (s.r.ok && calcErr.n > 0) s.r.warn.push('w.calcerr:' + calcErr.n);
   // a mixture of a pair without CoolProp data: the result rests on the estimated mixing rule
   if (s.r.ok && s.r.circuits.some(c => !!fluidOf(c.spec).bipEst)) s.r.warn.push('w.bipest');
   if (s.r.ok && i.pRound > 0) s.r.warn.push('w.pround:' + String(Math.round(i.pRound)));
