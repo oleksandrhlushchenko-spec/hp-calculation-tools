@@ -291,6 +291,12 @@ function readSpec(key: 'fluid' | 'fluidL'): FluidSpec {
 }
 
 // ---------------------------------------------------------------- calculation (worker)
+/** a worker from the page's own script; the address of the script is released once the worker has read it */
+function newWorker(): Worker {
+  const src = URL.createObjectURL(new Blob([SCRIPT_SRC], { type: 'text/javascript' })), w = new Worker(src);
+  window.setTimeout(() => URL.revokeObjectURL(src), 60000);
+  return w;
+}
 let worker: Worker | null = null, ready = false, reqId = 0, last: CalcOut | null = null, lastInp: Inputs | null = null, busy = false, timer = 0, busyTimer = 0;
 const SCRIPT_SRC = typeof document !== 'undefined' ? (document.currentScript as HTMLScriptElement | null)?.textContent ?? '' : '';
 async function wasmBytes(): Promise<ArrayBuffer> {
@@ -387,7 +393,7 @@ async function spawn(): Promise<Worker> {
   if (!SCRIPT_SRC || typeof Worker === 'undefined') throw new Error('no worker');
   const wasm = await wasmBytes();
   return new Promise<Worker>((res, rej) => {
-    const w = new Worker(URL.createObjectURL(new Blob([SCRIPT_SRC], { type: 'text/javascript' })));
+    const w = newWorker();
     w.onmessage = e => {
       const d = e.data;
       if (d.kind === 'ready') res(w);
@@ -409,7 +415,7 @@ async function spawn(): Promise<Worker> {
         // CoolProp broke its own memory (a failed flash on a mixture): a fresh module and one more try
         if ('err' in d.out && CP_CRASH.test(d.out.err) && retried !== d.id) { retried = d.id; void restart('crash'); return; }
         busy = false;
-        if ('err' in d.out) showErr(CP_CRASH.test(d.out.err) ? 'err.cpcrash' : d.out.err); else { last = d.out; lastInp = clone(st.inp); render(); }
+        if ('err' in d.out) showErr(CP_CRASH.test(d.out.err) ? 'err.cpcrash' : d.out.err); else { last = d.out; lastInp = reqInp ?? clone(st.inp); render(); }
       }
       else if (d.kind === 'selp' || d.kind === 'seld') { watch(null); selMsg(d); }
       else if (d.kind === 'batch') parBatch(d);
@@ -456,17 +462,20 @@ async function restart(why: 'hang' | 'stop' | 'crash'): Promise<void> {
   try { worker = await spawn(); ready = true; } catch (e) { restarting = false; setStatus('err', `${t('st.nocp')}: ${esc(String(e))}`); return; }
   restarting = false;
   if (calcHung) showErr('err.hang');
-  else if (why === 'crash' && busy) { reqId++; retried = reqId; worker.postMessage({ kind: 'calc', id: reqId, inp: st.inp }); }
+  else if (why === 'crash' && busy) { reqId++; retried = reqId; reqInp = clone(st.inp); worker.postMessage({ kind: 'calc', id: reqId, inp: reqInp }); }
   else if (busy) { busy = false; calc(); }                        // the calculation that waited behind the stuck job
 }
+/** the inputs of the calculation under way: its result belongs to them, not to what was typed since */
+let reqInp: Inputs | null = null;
 function calc(): void {
   clearTimeout(timer);
   timer = window.setTimeout(() => {
     if (!ready) return;
-    reqId++; busy = true;
+    reqId++; busy = true; reqInp = clone(st.inp);
+    parJ = null;                                                  // trial pressures of an older calculation are not needed any more
     clearTimeout(busyTimer); busyTimer = window.setTimeout(() => { if (busy) { setStatus('busy', t('st.busy')); stale(true); } }, 250);
-    if (worker) worker.postMessage({ kind: 'calc', id: reqId, inp: st.inp, par: parK() });
-    else setTimeout(() => { try { last = compute(st.inp); lastInp = clone(st.inp); busy = false; render(); } catch (e) { busy = false; showErr(String(e)); } }, 20);
+    if (worker) worker.postMessage({ kind: 'calc', id: reqId, inp: reqInp, par: parK() });
+    else setTimeout(() => { try { last = compute(st.inp); lastInp = reqInp; busy = false; render(); } catch (e) { busy = false; showErr(String(e)); } }, 20);
   }, 120);
 }
 function showErr(msg: string): void {
@@ -515,7 +524,7 @@ async function poolSpawn(): Promise<PoolW | null> {
   wasmBuf ??= wasmBytes();
   const wasm = (await wasmBuf).slice(0);
   return new Promise<PoolW | null>(res => {
-    const w = new Worker(URL.createObjectURL(new Blob([SCRIPT_SRC], { type: 'text/javascript' }))), p: PoolW = { w, job: null, dog: 0, pj: null };
+    const w = newWorker(), p: PoolW = { w, job: null, dog: 0, pj: null };
     w.onmessage = e => {
       const d = e.data;
       if (d.kind === 'ready') res(p);
@@ -617,7 +626,12 @@ function parDone(p: PoolW, d: { id: number; key: string; p: number; r: unknown }
   parFeed(); if (sel) poolFeed();
 }
 function parFail(): void { const J = parJ; parJ = null; if (J) worker?.postMessage({ kind: 'batchr', id: J.id, fail: true }); }
-function parHang(p: PoolW): void { p.w.terminate(); pool = pool.filter(x => x !== p); p.pj = null; parFail(); }
+function parHang(p: PoolW): void {
+  const pj = p.pj, J = parJ;
+  p.w.terminate(); pool = pool.filter(x => x !== p); p.pj = null;
+  // a worker stuck on an older batch: the present one does not depend on it, a new worker takes its place
+  if (J && pj && J.id === pj.id && J.key === pj.key) parFail(); else if (J && !pool.length) parFail(); else parFeed();
+}
 /** no workers at all: the search on the page itself */
 function selLocal(): void {
   const R = selRes; if (!R || !sel) return;
@@ -965,11 +979,11 @@ function selForReport(): SelRow[] | null {
 }
 /** while a new result is being calculated the old readings, diagrams and tables are greyed out */
 function stale(on: boolean): void { document.querySelector('.main')?.classList.toggle('stale', on); }
-function setStatus(cls: string, html: string): void {
+function setStatus(cls: 'ok' | 'busy' | 'warn' | 'err', html: string): void {
   const el = $('status'); el.className = 'status ' + cls; el.innerHTML = html;
   // the compact bar of a narrow screen: a mark of the state, the full text as its tooltip
   const m = document.getElementById('m-st');
-  if (m) { const busy = html === t('st.busy'); m.className = 'mst ' + (cls === 'err' ? 'err' : cls === 'warn' ? 'warn' : busy ? 'busy' : 'ok'); m.textContent = cls === 'err' ? '✕' : busy ? '…' : cls === 'warn' ? '⚠' : '✓'; m.title = el.textContent ?? ''; }
+  if (m) { m.className = 'mst ' + cls; m.textContent = { err: '✕', busy: '…', warn: '⚠', ok: '✓' }[cls]; m.title = el.textContent ?? ''; }
 }
 /** the parameters drawer of a narrow screen */
 function railOpen(on: boolean): void {
@@ -1033,7 +1047,6 @@ function render(): void {
   setK('mw', r.airS ? `${num(r.airS.V, 0)} ${t('u.m3h')}` : `${num(r.mw * 3600, 0)} ${t('u.kgh')}`); setK('ms', r.air ? `${num(r.air.V, 0)} ${t('u.m3h')}` : `${num(r.ms * 3600, 0)} ${t('u.kgh')}`);
   medKpi(r.air ? 'k.ma' : 'k.ms', r.steam ? 'k.mst' : r.airS ? 'k.maS' : 'k.mw');
   const notes: string[] = r.warn.map(w => { const [k, a] = w.split(':'); return a ? `${t(k)} ${a}` : t(k); });
-  if (s.limited) notes.push(t('w.plim'));
   setStatus(notes.length ? 'warn' : 'ok', notes.length ? notes.map(esc).join('<br>') : `${t('st.ok')} · ${last.ms} ${t('u.ms')}`);
   readouts(r);
   pane();
@@ -1051,7 +1064,7 @@ function readouts(r: Result | null): void {
   const main = r.cyc === 'cascade' ? r.circuits[1] : r.circuits[0];
   const sf = (f: FluidSpec) => { const q = specSafety(normSpec(f)); return ` · ${t('sel.clsh')} ${q.cls}${q.est ? '*' : ''} · GWP ${num(q.gwp, 0)}`; };
   set('fluid', fl(main) + sf(st.inp.fluid)); if (r.cyc === 'cascade') set('fluidL', fl(r.circuits[0]) + sf(st.inp.fluidL));
-  const ev = r.cyc === 'cascade' ? r.circuits[0] : r.circuits[0];
+  const ev = r.circuits[0];
   const a = r.air, sm = r.steam, as = r.airS;
   const airRo = a ? `${t('ro.aout')} ${num(a.tOut, 1)} °C, φ ${num(a.rhOut * 100, 0)} % · G ${num(a.V, 0)} ${t('u.m3h')} (${num(a.m, 2)} ${t('u.kgs')}) · ${t('ro.cond')} ${num(a.cond, 1)} ${t('u.kgh')} · SHR ${num(a.shr, 2)}` : '';
   const sinkRo = (sm ? `${t('ro.ts')} ${num(sm.Ts, 1)} °C · ${t('ro.steam')} ${num(sm.m, 0)} ${t('u.kgh')} · ${t('ro.pre')} ${num(sm.pre * 100, 1)} %<br>` : '')
@@ -1242,7 +1255,8 @@ function reportData(): ReportData | null {
     const main = r.cyc === 'cascade' ? r.circuits[1] : r.circuits[0];
     return { inp, inputs: inputRows(inp), s: last.s, css: chartCss(),
       svg: { scheme: scheme(inp, r), ph: phPlot(r, last.dia), ts: tsPlot(r, last.dia), circ: r.circuits.length > 1 ? r.circuits.map(c => ({ title: circName(r, c.key), ph: phPlot(r, last!.dia, undefined, undefined, c.key), ts: tsPlot(r, last!.dia, undefined, undefined, c.key) })) : [], hx: r.hx.map(x => ({ title: `${hxName(r, x.key)} · ΔT ${num(x.pinch, 2)} K`, svg: hxPlot(r, x, 700, 430) })),
-        pres: last.s.sweep && !r.machines ? presPlot(last.s.sweep, main.pc, last.s.popt, inp.pMax, `${t('ax.pc')}, ${t('u.bar')}`) : '',
+        pres: last.s.sweep && !r.machines ? presPlot(last.s.sweep, main.pc, last.s.popt, inp.pMax, `${t(r.cyc === 'cascade' ? 'ax.pcH' : 'ax.pc')}, ${t('u.bar')}`) : '',
+        presL: last.s.sweepL ? presPlot(last.s.sweepL, r.circuits[0].pc, last.s.poptL ?? null, inp.pMax, `${t('ax.pcL')}, ${t('u.bar')}`) : '',
         presM: r.machines && last.s.sweepM ? r.machines.map((m, k) => ({ title: `${circName(r, r.circuits[k].key)} · COP ${num(m.COP, 3)}`,
           svg: presPlot(last!.s.sweepM![k].sweep, m.pc, last!.s.sweepM![k].popt, inp.pMax, `${t('ax.pc')}, ${t('u.bar')}`, undefined, undefined, last!.s.sweepM![k].popt !== null ? m.COP : undefined) })) : [],
         ex: exBars(edAgg(r).map(e => ({ name: edName(r, e.key), ed: e.ed })), r.W + r.ExSrc, 760, r.ExSink),
@@ -1319,7 +1333,7 @@ function boot(): void {
   document.documentElement.lang = st.lang;
   // a saved state the page cannot draw: start afresh rather than show an empty page
   try { rebuild(); } catch { st.inp = clone(DEFAULTS); st.mix = {}; st.tab = 'scheme'; st.mode = 'calc'; save(); rebuild(); }
-  setStatus('ok', t('st.load'));
+  setStatus('busy', t('st.load'));
   const app = $('app');
   app.addEventListener('input', e => {
     const el = e.target as HTMLInputElement;
@@ -1408,7 +1422,7 @@ function boot(): void {
       const fl = document.getElementById('flbox-fluidL'); if (fl) fl.innerHTML = fluidBox('fluidL');
       st.inp.cyc = x.cyc ?? 'single'; st.inp.pMode = 'opt'; if (x.cyc === 'cascade') st.inp.pLMode = 'opt';
       // ammonia runs in the search without the discharge temperature limit: raise the limit so that the calculation gives it
-      if (x.ok && x.T2 > st.inp.TdMax) st.inp.TdMax = Math.ceil(x.T2 / 10) * 10 + 10;
+      if (x.ok && x.T2 > st.inp.TdMax) { st.inp.TdMax = Math.ceil(x.T2 / 10) * 10 + 10; ($('n-TdMax') as HTMLInputElement).value = String(st.inp.TdMax); }
       st.mode = 'calc'; st.tab = 'scheme'; refreshRail(); changed(); pane();
     }
     else if (d.mode) { st.mode = d.mode as 'calc' | 'sel'; save(); refreshRail(); if (st.mode === 'calc') pane(); window.scrollTo(0, 0); }
@@ -1451,7 +1465,7 @@ function boot(): void {
     if ((e.target as Element | null)?.closest?.('#itip')) { e.preventDefault(); e.stopImmediatePropagation(); infoHide(); return; }
     const b = infoOf(e); if (b) { e.preventDefault(); if (infoPinned === b) infoHide(); else { infoShow(b); infoPinned = b; } } else if (infoPinned) infoHide(); }, true);
   document.addEventListener('scroll', () => { if (!infoPinned) { const box = document.getElementById('itip'); if (box && !box.hidden && !document.activeElement?.closest?.('.info')) box.hidden = true; } }, { capture: true, passive: true });
-  startEngine().then(() => { setStatus('ok', t('st.busy')); calc(); }).catch(err => setStatus('err', `${t('st.nocp')}: ${esc(String(err))}`));
+  startEngine().then(() => { setStatus('busy', t('st.busy')); calc(); }).catch(err => setStatus('err', `${t('st.nocp')}: ${esc(String(err))}`));
 }
 
 // the page and the worker run the same script: the worker has no document

@@ -1,6 +1,6 @@
 // Report: tables for the Excel workbook and A4 pages (SVG) for the vector PDF.
 import type { SelOpts, SelRow, SelSort } from '../core/select';
-import type { Inputs, Result, Solved } from '../core/cycle';
+import type { Inputs, Result, Solved, SweepPt } from '../core/cycle';
 import type { Cell, Sheet } from './export';
 import { orderedIds, pointNo } from './points';
 import { hxName } from './dia';
@@ -8,7 +8,7 @@ import { t, num, getLang } from './i18n';
 
 export interface ReportData {
   inp: Inputs; inputs: [string, string | number, string][]; s: Solved; css: string;
-  svg: { scheme: string; ph: string; ts: string; circ?: { title: string; ph: string; ts: string }[]; hx: { title: string; svg: string }[]; pres: string; presM?: { title: string; svg: string }[]; ex: string; env?: string };
+  svg: { scheme: string; ph: string; ts: string; circ?: { title: string; ph: string; ts: string }[]; hx: { title: string; svg: string }[]; pres: string; presL?: string; presM?: { title: string; svg: string }[]; ex: string; env?: string };
   /** the compressor model, if one sets the flow: its name and kind */
   cmpName?: string;
   /** refrigerant pipework: table head, rows for the PDF, cells for Excel */
@@ -98,7 +98,6 @@ function machines(r: Result): Cell[][] | null {
   return [[t('s.mach'), `${t(r.air ? 'm.srcAir' : 'm.src')} ${t('f.in')}, °C`, `${t(r.air ? 'm.srcAir' : 'm.src')} ${t('f.out')}, °C`, `${t(r.airS ? 'm.sinkAir' : r.steam ? 'm.sinkStm' : 'm.sink')} ${t('f.in')}, °C`, `${t(r.airS ? 'm.sinkAir' : r.steam ? 'm.sinkStm' : 'm.sink')} ${t('f.out')}, °C`, 'te, °C', `pe, ${t('u.bar')}`, `ph, ${t('u.bar')}`, 't2, °C', 'COP', `Qh, ${t('u.kW')}`, `N, ${t('u.kW')}`, `Qe, ${t('u.kW')}`],
     ...r.machines.map(m => [m.k + 1, m.Tsi, m.Tso, m.Twi, m.Two, m.Te, m.pe / 1e5, m.pc / 1e5, m.T2, m.COP, m.Qh / 1e3, m.W / 1e3, m.Qe / 1e3] as Cell[])];
 }
-/** the refrigerant search as table rows */
 /** the filters of the search, for the title of its page */
 function selFilt(o?: SelOpts): string {
   if (!o) return '';
@@ -109,6 +108,7 @@ function selFilt(o?: SelOpts): string {
   if (o.gwpMax != null) s += ` · GWP ≤ ${o.gwpMax}`;
   return s;
 }
+/** the refrigerant search as table rows */
 function selRows(d: ReportData): Cell[][] | null {
   if (!d.sel) return null;
   const head: Cell[] = ['№', t('sel.fluid'), t('sel.clsh'), 'GWP', 'COP', t('sel.ex'), `p_h, ${t('u.bar')}`, `p_e, ${t('u.bar')}`, 'p_h/p_e', 't2, °C', t('sel.vs'), t('sel.why')];
@@ -123,9 +123,10 @@ export function sheets(d: ReportData): Sheet[] {
     { name: t('t.pts'), rows: points(r) },
     { name: t('t.ex'), rows: exergy(r) },
   ];
+  const curve = (sw: SweepPt[]) => sw.map(q => [q.p / 1e5, q.COP, q.T2] as Cell[]);
   const m = machines(r); if (m) out.push({ name: t('t.mach'), rows: m });
   out.push({ name: t('t.hx'), rows: [[t('r.hx'), `Q, ${t('u.kW')}`, `ΔTmin, K`], ...r.hx.map(x => [hxName(r, x.key), x.Q / 1e3, x.pinch] as Cell[])] });
-  if (d.s.sweep) out.push({ name: t('t.pres'), rows: [[`p, ${t('u.bar')}`, 'COP', 't2, °C'], ...d.s.sweep.map(q => [q.p / 1e5, q.COP, q.T2] as Cell[])] });
+  if (d.s.sweep) out.push({ name: t('t.pres'), rows: [[`p, ${t('u.bar')}`, 'COP', 't2, °C'], ...curve(d.s.sweep), ...(d.s.sweepL ? [[], [t('pr.copL')], [`p, ${t('u.bar')}`, 'COP', 't2, °C'], ...curve(d.s.sweepL)] as Cell[][] : [])] });
   if (d.pipes) out.push({ name: t('t.pipe'), rows: [d.pipes.head, ...d.pipes.cells] });
   const sr = selRows(d); if (sr) out.push({ name: t('t.sel'), rows: sr });
   if (r.warn.length) out.push({ name: t('r.notes'), rows: [[t('r.notes')], ...r.warn.map(w => [wt(w)])] });
@@ -219,7 +220,10 @@ export function pages(d: ReportData): string[] {
     }
     body.push(s.pg);
   }
-  if (d.svg.pres) body.push(txt(MX, 80, t('pr.cop'), 'rh') + embed(d.svg.pres, MX, 92, W).svg);
+  if (d.svg.pres) {
+    const e = embed(d.svg.pres, MX, 92, W);
+    body.push(txt(MX, 80, t('pr.cop'), 'rh') + e.svg + (d.svg.presL ? txt(MX, 92 + e.h + 38, t('pr.copL'), 'rh') + embed(d.svg.presL, MX, 92 + e.h + 50, W).svg : ''));
+  }
   // a chain: the COP curve of each machine, two per page
   for (let k = 0; k < (d.svg.presM ?? []).length; k += 2) {
     const a = d.svg.presM![k], b = d.svg.presM![k + 1], ea = embed(a.svg, MX, 92, W);

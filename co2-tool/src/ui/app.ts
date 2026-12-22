@@ -1,5 +1,5 @@
 // Application shell: splash screen, menu bar, input rail, KPI strip and tabs. Recalculates on every input change.
-import { DEFAULTS, hasMT2, INJ_SH_MIN, PREC_DEF, PREC_AC, pmap, optBoth, recLimits, recSweep, type RecRow, type PMap, type OptBy, P_MIN, P_MAX, optLimited, pgcLim, TE2_MIN, noReceiver, mscAvail, solve, optimum, sweep, type Inputs, type Result, type SweepRow, type PtId, type SysType } from '../core/cycle';
+import { DEFAULTS, isTwo, isPar, hasMT2, INJ_SH_MIN, PREC_DEF, PREC_AC, pmap, optBoth, recLimits, recSweep, type RecRow, type PMap, type OptBy, P_MIN, P_MAX, optLimited, pgcLim, TE2_MIN, noReceiver, mscAvail, solve, optimum, sweep, type Inputs, type Result, type SweepRow, type PtId, type SysType } from '../core/cycle';
 import { pipeTab, pipeNotes, pipeRows, pipeTable, cbTab, cbRows, cbTable, SEC_ORDER, PIPE_DEFAULT, P_ATM, CB_DEFAULT, type PipeState } from './pipes';
 import { BG, SAT, CRIT, Tph, sph } from '../core/props';
 import { t, num, setLang, getLang, setMainMT, setNoMT, type Lang } from './i18n';
@@ -12,6 +12,7 @@ import { pageOps, buildVectorPdf } from './pdf';
 import { sheets, pages, type ReportData } from './report';
 import { exergyFlow } from './flow';
 import { winter, type WinRes } from '../core/winter';
+import { restoreInputs } from './state';
 import { tabWin, winCheck, winTables, winRange } from './winter';
 import { cmpBox, tabSet, tabCmp, srcName, setLoadMsg, warnText, autoPick, stagesOf, cmpReport, stageName, kindOf, APK, APK_ALT, APK_MAN, autoSet, autoSer } from './cmp';
 import { autoSelect, bySeries, N_MAX, NV_MAX, type AutoSet } from '../core/autopick';
@@ -26,7 +27,7 @@ interface State { inp: Inputs; pMode: PMode; tab: string; lang: Lang; open: Reco
 const OPEN_DEFAULT: Record<string, boolean> = { 'g.evap': true, 'g.mt': true, 'g.comp': true, 'g.pres': true, 'g.gc': true };
 const st: State = { inp: { ...DEFAULTS }, pMode: 'fixed', tab: 'scheme', lang: 'uk', open: { ...OPEN_DEFAULT }, pipes: JSON.parse(JSON.stringify(PIPE_DEFAULT)) };
 const KEY = 'co2tool.v1';
-try { const s = JSON.parse(localStorage.getItem(KEY) || 'null'); if (s && s.inp) Object.assign(st, s, { inp: Object.fromEntries(Object.keys(DEFAULTS).map(k => [k, s.inp[k] ?? (DEFAULTS as unknown as Record<string, unknown>)[k]])) as unknown as Inputs, open: { ...OPEN_DEFAULT, ...(s.open || {}) }, pipes: { ...PIPE_DEFAULT, ...(s.pipes || {}), matBy: { ...((s.pipes || {}).matBy || {}) }, ps: { ...PIPE_DEFAULT.ps, ...((s.pipes || {}).ps || {}) }, len: { ...PIPE_DEFAULT.len, ...((s.pipes || {}).len || {}) }, cb: { ...CB_DEFAULT, ...((s.pipes || {}).cb || {}) } } }); } catch { /* storage is optional */ }
+try { const s = JSON.parse(localStorage.getItem(KEY) || 'null'); if (s && s.inp) Object.assign(st, s, { inp: restoreInputs(s.inp), open: { ...OPEN_DEFAULT, ...(s.open || {}) }, pipes: { ...PIPE_DEFAULT, ...(s.pipes || {}), matBy: { ...((s.pipes || {}).matBy || {}) }, ps: { ...PIPE_DEFAULT.ps, ...((s.pipes || {}).ps || {}) }, len: { ...PIPE_DEFAULT.len, ...((s.pipes || {}).len || {}) }, cb: { ...CB_DEFAULT, ...((s.pipes || {}).cb || {}) } } }); } catch { /* storage is optional */ }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* ignore */ } };
 // compressor models loaded by the user from their own files: kept in this browser apart from the calculation state
 const CMP_KEY = 'co2tool.cmp.v1';
@@ -43,8 +44,8 @@ const isMT1 = (i: Inputs) => (i.sys === 's1' || i.sys === 's1p') && !!i.mainMT;
 /** the second MT line can be switched on: a booster with MT evaporators or a single-stage MT plant */
 const mt2Avail = (i: Inputs) => (isTwo(i) && !i.noMT) || isMT1(i);
 /** LT booster without MT evaporators */
-const isLTB = (i: Inputs) => (i.sys === 's2' || i.sys === 's2p') && !!i.noMT;
-const isTwo = (i: Inputs) => i.sys === 's2' || i.sys === 's2p', isPar = (i: Inputs) => i.sys === 's1p' || i.sys === 's2p', hasIhx2 = (i: Inputs) => i.sys !== 's1';
+const isLTB = (i: Inputs) => isTwo(i) && !!i.noMT;
+const hasIhx2 = (i: Inputs) => i.sys !== 's1';
 const W_ITEMS = (n: 1 | 2 | 3): Field[] => [
   { k: `w${n}i` as keyof Inputs, label: 'f.in', min: 0, max: 120, step: 0.5, unit: '°C', dec: 1 },
   { k: `w${n}o` as keyof Inputs, label: 'f.out', min: 1, max: 150, step: 0.5, unit: '°C', dec: 1 },
@@ -233,7 +234,7 @@ function cyclePath(r: Result): PtId[] {
   // LP -> parallel: the LT gas is compressed by the LP stage and then by the parallel compressor
   const hdr = r.par || (r.lt2 && !r.two), lp: PtId[] = r.lt2 ? ['i1', 'ix'] : ['i1'];
   const comp: PtId[] = r.lpp ? ['1', ...lp, 'i2', 'pm', 'p2'] : r.two ? ['1', ...lp, 'i2', 'i3', r.par ? 'c2' : '2'] : ['1', hdr ? 'c2' : '2'];
-  return [...comp, ...(hdr ? ['2' as PtId] : []), '2x', 'a', 'b', 'c', '3', ...(r.Qsc > 0 ? ['3s' as PtId] : []), ...(r.ihx2 ? ['3x' as PtId] : []), ...(r.ac.on ? ['r0' as PtId] : []), 'r', ...(r.x > 0 ? ['L' as PtId] : []), 'Lx', ...(r.lt2 ? ['Ly' as PtId] : []), '5', '6',
+  return [...comp, ...(hdr ? ['2' as PtId] : []), '2x', 'a', 'b', 'c', '3', ...(r.Qsc > 0 ? ['3s' as PtId] : []), ...(r.ihx2 ? ['3x' as PtId] : []), ...(r.ac.on ? ['r0' as PtId] : []), 'r', ...(r.x > 0 ? ['L' as PtId] : []), ...(r.msc.on ? ['k1' as PtId] : []), 'Lx', ...(r.lt2 ? ['Ly' as PtId] : []), '5', '6',
     ...(r.sys === 's1' ? ['7' as PtId] : []), '1x', '1'];
 }
 /** side branches drawn dashed: the flash gas and the MT evaporator */
@@ -251,6 +252,10 @@ function mtPath(r: Result, second = false): PtId[] {
   if (second) return [Lq, 'n5', 'n6', 'n1', 'n2', '2'];     // MT-2 on its own compressor into the header
   return r.lpp ? [Lq, 'm5', 'm6', 'i3', 'c2', '2'] : [Lq, 'm5', 'm6', 'i3'];
 }
+/** the liquid that feeds the injection and the cold side of the MT-suction subcooler: after that subcooler when it is on */
+const liqOut = (r: Result): PtId => (r.msc.on ? 'k1' : r.x > 0 ? 'L' : 'r');
+/** cold side of the MT-suction subcooler: liquid - EEV - boiling and superheating - suction */
+const mscPath = (r: Result): PtId[] => ['k1', 'k2', 'k3', r.two ? 'i3' : '1'];
 /** LT-2 line: liquid - EEV - evaporator - IHX-3 - suction line - compressor - (LP mixing or discharge header) */
 function lt2Path(r: Result): PtId[] { return ['Ly', 'b5', 'b6', 'b1x', 'b1', 'b2', r.two ? 'ix' : '2']; }
 function tabPh(r: Result): string {
@@ -272,7 +277,8 @@ function tabPh(r: Result): string {
   if (r.mt2 && r.Q0MT2 > 0) curves.push({ ...xy(mtPath(r, true)), cls: 'c-mt2', dash: true });
   if (r.lt2 && r.Q0LT2 > 0) curves.push({ ...xy(lt2Path(r)), cls: 'c-lt2', dash: true });
   const injd = r.two && r.inj.on && r.inj.m > 0;
-  if (injd) curves.push({ ...xy([r.x > 0 ? 'L' : 'r', 'j', 'i3']), cls: 'c-inj', dash: true });
+  if (injd) curves.push({ ...xy([liqOut(r), 'j', 'i3']), cls: 'c-inj', dash: true });
+  if (r.msc.act) curves.push({ ...xy(mscPath(r)), cls: 'c-msc', dash: true });
   const at = (id: PtId, dx: number, dy: number): Mark => ({ x: kJ(P[id].h), y: b(P[id].p), label: pn[id] ?? '', dx, dy });
   const marks: Mark[] = [at('1', 8, 16), at('2', 8, -8), at('a', -4, -10), at('b', -4, -10), at('3', -16, -8), at('r', 6, 16), at('Lx', -20, 14), at('5', -16, 16), at('6', -2, 18)];
   if (r.ihx2) marks.push(at('3x', -24, 16));
@@ -286,9 +292,10 @@ function tabPh(r: Result): string {
   if (r.mt2 && r.Q0MT2 > 0) marks.push(at('n5', -18, 14), at('n6', 6, 14), at('n2', 8, -8));
   if (r.Qsc > 0) marks.push(at('3s', -18, 16));
   if (injd) marks.push(at('j', -18, 14));
+  if (r.msc.act) marks.push(at('k1', -18, -8), at('k3', 8, -8));
   return plot({
     x: { min: 100, max: xmax, label: t('ax.h') }, y: { min: 8, max: 200, log: true, ticks: [8, 10, 15, 20, 30, 40, 50, 70, 100, 150, 200], label: t('ax.p') },
-    curves, marks, notes, legend: [{ label: t('c.cycle'), cls: 'c-cycle' }, { label: t('c.isen'), cls: 'c-aux', dash: true }, { label: t('c.flash'), cls: 'c-flash', dash: true }, ...(r.two ? [{ label: t(r.mt2 ? 'c.mt1' : 'c.mt'), cls: 'c-mt', dash: true }] : []), ...(r.mt2 ? [{ label: t('c.mt2'), cls: 'c-mt2', dash: true }] : []), ...(r.lt2 ? [{ label: t('c.lt2'), cls: 'c-lt2', dash: true }] : []), ...(injd ? [{ label: t('c.inj'), cls: 'c-inj', dash: true }] : [])],
+    curves, marks, notes, legend: [{ label: t('c.cycle'), cls: 'c-cycle' }, { label: t('c.isen'), cls: 'c-aux', dash: true }, { label: t('c.flash'), cls: 'c-flash', dash: true }, ...(r.two ? [{ label: t(r.mt2 ? 'c.mt1' : 'c.mt'), cls: 'c-mt', dash: true }] : []), ...(r.mt2 ? [{ label: t('c.mt2'), cls: 'c-mt2', dash: true }] : []), ...(r.lt2 ? [{ label: t('c.lt2'), cls: 'c-lt2', dash: true }] : []), ...(injd ? [{ label: t('c.inj'), cls: 'c-inj', dash: true }] : []), ...(r.msc.act ? [{ label: t('s.msc'), cls: 'c-msc', dash: true }] : [])],
   }) + infoRow(getLang() === 'uk' ? 'Сірі лінії — ізотерми, підписи в °C.' : 'Grey lines are isotherms, labels in °C.');
 }
 /** T-s polyline of an isobar between two enthalpies */
@@ -320,7 +327,7 @@ function tabTs(r: Result): string {
   curves.push({ ...join([...comp, ...(hdr ? [line(r.lpp ? 'p2' : 'c2', '2')] : []), line('2', '2x'), path('2x', 'a', 40), path('a', 'b', 40), path('b', 'c', 30), path('c', '3', 20), ...(r.Qsc > 0 ? [path('3', '3s', 10)] : []), ...(r.ihx2 ? [path(hot, '3x', 8)] : [])]), cls: 'c-cycle' });
   const Lin: PtId = r.x > 0 ? 'L' : 'r';
   if (r.x > 0) curves.push({ ...join([isoSeg(pr, P.r.h, P.L.h, 4)]), cls: 'c-cycle' });
-  curves.push({ ...join([path(Lin, 'Lx', 6), ...(r.lt2 ? [path('Lx', 'Ly', 6)] : [])]), cls: 'c-cycle' });
+  curves.push({ ...join([...(r.msc.on ? [path(Lin, 'k1', 6), path('k1', 'Lx', 6)] : [path(Lin, 'Lx', 6)]), ...(r.lt2 ? [path('Lx', 'Ly', 6)] : [])]), cls: 'c-cycle' });
   curves.push({ ...join([path('5', '6', 40), ...(r.sys === 's1' ? [path('6', '7', 6), path('7', '1x', 10)] : [path('6', '1x', 10)]), line('1x', '1')]), cls: 'c-cycle' });
   if (r.ac.on) curves.push({ ...join([path('r0', 'r', 12)]), cls: 'c-cycle' });
   const Lq: PtId = r.lt2 ? 'Ly' : 'Lx';
@@ -339,7 +346,8 @@ function tabTs(r: Result): string {
   if (r.lt2 && r.Q0LT2 > 0) curves.push({ ...join([line('Ly', 'b5'), path('b5', 'b6', 30), path('b6', 'b1x', 10), line('b1x', 'b1'), line('b1', 'b2'), line('b2', r.two ? 'ix' : '2')]), cls: 'c-lt2', dash: true });
   // liquid injection: receiver liquid throttled to the MT pressure, mixed at the HP suction
   const injd = r.two && r.inj.on && r.inj.m > 0;
-  if (injd) curves.push({ ...join([line(r.x > 0 ? 'L' : 'r', 'j'), line('j', 'i3')]), cls: 'c-inj', dash: true });
+  if (injd) curves.push({ ...join([line(liqOut(r), 'j'), line('j', 'i3')]), cls: 'c-inj', dash: true });
+  if (r.msc.act) curves.push({ ...join([line('k1', 'k2'), path('k2', 'k3', 30), line('k3', r.two ? 'i3' : '1')]), cls: 'c-msc', dash: true });
   // intercooler water along the CO2 entropy
   if (r.two && r.ic.on && !r.ic.air) { const seg = path('i2', ic0, 12); curves.push({ x: seg.s, y: seg.s.map((_, i) => st.inp.wici + i / 12 * (st.inp.wico - st.inp.wici)), cls: 'c-water' }); }
   // water of every gas cooler along the CO2 entropy of its stage
@@ -359,9 +367,10 @@ function tabTs(r: Result): string {
   if (r.mt2 && r.Q0MT2 > 0) marks.push(at('n6', 8, 14));
   if (r.Qsc > 0) marks.push(at('3s', -20, 4));
   if (injd) marks.push(at('j', -18, 14));
+  if (r.msc.act) marks.push(at('k1', -18, -8), at('k3', 8, -8));
   return plot({
     x: { min: xmin, max: xmax, label: t('ax.s'), fmt: v => num(v, 1) }, y: { min: ymin, max: ymax, label: t('ax.T') }, curves, marks, notes,
-    legend: [{ label: t('c.cycle'), cls: 'c-cycle' }, { label: t('s.legend.w'), cls: 'c-water' }, { label: t('c.flash'), cls: 'c-flash', dash: true }, ...(r.two ? [{ label: t(r.mt2 ? 'c.mt1' : 'c.mt'), cls: 'c-mt', dash: true }] : []), ...(r.mt2 ? [{ label: t('c.mt2'), cls: 'c-mt2', dash: true }] : []), ...(r.lt2 ? [{ label: t('c.lt2'), cls: 'c-lt2', dash: true }] : []), ...(injd ? [{ label: t('c.inj'), cls: 'c-inj', dash: true }] : [])],
+    legend: [{ label: t('c.cycle'), cls: 'c-cycle' }, { label: t('s.legend.w'), cls: 'c-water' }, { label: t('c.flash'), cls: 'c-flash', dash: true }, ...(r.two ? [{ label: t(r.mt2 ? 'c.mt1' : 'c.mt'), cls: 'c-mt', dash: true }] : []), ...(r.mt2 ? [{ label: t('c.mt2'), cls: 'c-mt2', dash: true }] : []), ...(r.lt2 ? [{ label: t('c.lt2'), cls: 'c-lt2', dash: true }] : []), ...(injd ? [{ label: t('c.inj'), cls: 'c-inj', dash: true }] : []), ...(r.msc.act ? [{ label: t('s.msc'), cls: 'c-msc', dash: true }] : [])],
   }) + infoRow(getLang() === 'uk' ? 'Числа біля ізобар — тиск, бар.' : 'Numbers at the isobars are pressures in bar.');
 }
 function tabEx(r: Result): string {
@@ -500,8 +509,8 @@ function tabPts(r: Result): string {
   const main = kv(r.two ? t('p.cmlp') : t('p.cm'), `PR ${num(r.PR1, 2)} · η ${num(r.eta, 3)} · ${kw(r.W1)}`) + kv(t('p.vol'), m3(r.Vact))
     + (r.two ? kv(t('p.cmhp'), `PR ${num(r.PR2, 2)} · η ${num(r.eta2, 3)} · ${kw(r.W2)}`) + kv(t('p.volhp'), m3(r.VactHP)) + kv(t('p.shhp'), isFinite(r.shHP) ? `${num(r.shHP, 1)} K` : '—') + kv(t('p.icq'), kw(r.Qic)) + (r.inj.on ? kv(t('p.inj'), `${kg(r.inj.m)} · ${num(r.inj.T2a, 1)} → ${num(r.inj.T2, 1)} °C`) : '') : '')
     + (r.par ? kv(t('p.cmp'), `PR ${num(r.PR3, 2)} · η ${num(r.eta3, 3)} · ${kw(r.W3)}`) + kv(t('p.volp'), m3(r.VactP)) : '')
-    + (r.mt2 ? kv(t('p.cm5'), `PR ${num(r.PR5, 2)} · η ${num(st.inp.eta5, 3)} · ${kw(r.W5)}`) + kv(t('p.vol5'), m3(r.VactMT2)) : '')
-    + (r.lt2 ? kv(t('p.cm4'), `PR ${num(r.PR4, 2)} · η ${num(st.inp.eta4, 3)} · ${kw(r.W4)}`) + kv(t('p.vol4'), m3(r.VactLT2)) : '')
+    + (r.mt2 ? kv(t('p.cm5'), `PR ${num(r.PR5, 2)} · η ${num(r.eta5, 3)} · ${kw(r.W5)}`) + kv(t('p.vol5'), m3(r.VactMT2)) : '')
+    + (r.lt2 ? kv(t('p.cm4'), `PR ${num(r.PR4, 2)} · η ${num(r.eta4, 3)} · ${kw(r.W4)}`) + kv(t('p.vol4'), m3(r.VactLT2)) : '')
     + (r.msc.on ? kv(t('p.msc'), r.msc.act ? `${kw(r.msc.Q)} · ${kg(r.msc.m)}` : t('r.off')) : '') + kv(t('p.ihx1'), kw(r.Qx)) + (r.lt2 ? kv(t('s.ihx3'), kw(r.Qx3)) : '') + (r.ihx2 ? kv(t('p.ihx2'), kw(r.Qx2)) : '') + (r.Qsc > 0 ? kv(t('e.SC'), kw(r.Qsc)) : '');
   return `<div class="tw"><table class="pts"><thead><tr><th>${t('p.point')}</th><th>p, ${t('u.bar')}</th><th>T, °C</th><th>h, ${getLang() === 'uk' ? 'кДж/кг' : 'kJ/kg'}</th><th>s, ${getLang() === 'uk' ? 'кДж/(кг·К)' : 'kJ/(kg·K)'}</th><th>${t('p.state')}</th></tr></thead><tbody>${rows}</tbody></table></div>` +
     `<div class="two"><div><h3>${t('p.flows')}</h3><table class="kvt"><tbody>${flows}</tbody></table></div><div><h3>${t('p.comp')}</h3><table class="kvt"><tbody>${main}</tbody></table></div></div>`;
@@ -918,14 +927,16 @@ function workerMain(): void {
 function startWorker(): void {
   try {
     if (!SCRIPT_SRC || typeof Worker === 'undefined') return;
-    const w = new Worker(URL.createObjectURL(new Blob([SCRIPT_SRC], { type: 'text/javascript' })));
+    const src = URL.createObjectURL(new Blob([SCRIPT_SRC], { type: 'text/javascript' })), w = new Worker(src);
+    setTimeout(() => URL.revokeObjectURL(src), 60000);
     w.onmessage = e => {
       const d = e.data;
       if (d.kind === 'opt' && d.id === reqId) update({ opt: d.opt, sweep: d.sweep, rec: d.rec, recRows: d.recRows });
       if (d.kind === 'win' && d.key === winReq) { winRes = { key: d.key, res: d.res }; winReq = ''; if (st.tab === 'win') update(); }
       if (d.kind === 'map' && d.key === mapReq) { pmapRes = { key: d.key, map: d.map }; mapReq = ''; if (st.tab === 'pres') update(); }
     };
-    w.onerror = () => { worker = null; update(); };
+    // the worker died: its requests under way are gone, the page calculates by itself from here on
+    w.onerror = () => { w.terminate(); worker = null; mapReq = ''; winReq = ''; update(); };
     worker = w;
     if (cmpStored.length) w.postMessage({ kind: 'db', sources: cmpStored });
   } catch { worker = null; }

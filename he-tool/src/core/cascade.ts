@@ -9,6 +9,7 @@
 // enthalpy by the balance. The ratio is refreshed with the outlet pressures (2–3 rounds).
 import { plateAreas, plateGeomErrors, sideA, type Ctx, type PlateGeom, type PlateAreas, type PlEvapCorr, type PlCondCorr } from './plate';
 import { getFluid, type Fluid, type FluidSpec } from './fluid';
+import { flowRoot, errCode, errText, FAIL, type Trial } from './flow';
 import { rhoCharge } from './refside';
 
 const K = 273.15;
@@ -120,31 +121,18 @@ export function solveCascade(inp: CascInput): CascResult {
       pB = pB + portB(rho(sB));
       return { hA, pA, hB, pB, Q, pts, chA, chB, hAs, hBs, pinch, cross, n };
     };
-    // the flow of A for its subcooling at the outlet, with mB = ratio · mA; f rises with the flow (less subcooling).
-    // A flow that cannot be marched counts as too little flow (too much cooling).
-    const FAILF = -1e9;
+    // the flow of A for its subcooling at the outlet, with mB = ratio · mA. The residual falls with 1/mA (more
+    // subcooling); a flow that cannot be marched counts as too little flow (too much cooling).
     const tolF = Math.max(100, 0.05 * FA.propsPT(pAin, sAin.Tl - Math.max(0.5, inp.sc)).cp);  // 0.05 K of liquid
     let ratio = (hAin - hAtgt(pAin)) / (hBout - hBin);
     const solveFor = (n: number, m0: number): { m: number; r: M; f: number } | null => {
       let mA = m0, M0: M | null = null, fBest = Infinity;
       for (let round = 0; round < 4; round++) {
-        const f = (m: number) => { try { const r = march(n, m, ratio * m, false); return { r, f: r.hA - hAtgt(r.pA) }; } catch { return { r: null as unknown as M, f: FAILF }; } };
-        let m1 = mA, e1 = f(m1), m2 = e1.f > 0 ? m1 / 2 : m1 * 2, e2 = f(m2);
-        for (let k = 0; k < 60 && e1.f * e2.f > 0; k++) { if (e2.f !== FAILF && Math.abs(e2.f) < Math.abs(e1.f)) { m1 = m2; e1 = e2; } m2 = e1.f > 0 ? m1 / 2 : m1 * 2; e2 = f(m2); }
-        if (e1.f * e2.f > 0) return null;
-        let best = Math.abs(e1.f) < Math.abs(e2.f) ? { m: m1, e: e1 } : { m: m2, e: e2 };
-        for (let k = 0; k < 80; k++) {
-          const l1 = Math.log(m1), l2 = Math.log(m2);
-          let l = e1.f === FAILF || e2.f === FAILF ? (l1 + l2) / 2 : l2 - e2.f * (l2 - l1) / (e2.f - e1.f);
-          if (!(l > Math.min(l1, l2) + 0.01 * Math.abs(l2 - l1) && l < Math.max(l1, l2) - 0.01 * Math.abs(l2 - l1))) l = (l1 + l2) / 2;
-          const m = Math.exp(l), e = f(m);
-          if (e.f !== FAILF && Math.abs(e.f) < Math.abs(best.e.f)) best = { m, e };
-          if (e.f * e2.f < 0) { m1 = m2; e1 = e2; } else if (e1.f !== FAILF) e1 = { ...e1, f: e1.f / 2 };
-          m2 = m; e2 = e;
-          if ((e.f !== FAILF && Math.abs(e.f) < tolF / 4) || Math.abs(l2 - l1) < 1e-9) break;
-        }
-        if (best.e.f === FAILF) return null;
-        mA = best.m; M0 = best.e.r; fBest = best.e.f;
+        const trial = (y: number): Trial<M> => { try { const r = march(n, 1 / y, ratio / y, false); return { s: r, f: r.hA - hAtgt(r.pA) }; } catch { return { s: null, f: FAIL }; } };
+        // much finer than tolF: near a pinch a hundredth of a kelvin of subcooling is a percent or more of the duty
+        const best = flowRoot(trial, 1 / mA, { tol: tolF / 100, edge: 0.01, wMin: 1e-9 });
+        if ('none' in best || !best.r.s) return null;
+        mA = 1 / best.m; M0 = best.r.s; fBest = best.r.f;
         const rN = (hAin - hAtgt(M0.pA)) / (hBout - hBin);
         if (Math.abs(rN / ratio - 1) < 1e-4) break;
         ratio = rN;
@@ -186,7 +174,6 @@ export function solveCascade(inp: CascInput): CascResult {
       U, UA: U * a.A, lmtd: R.Q / (U * a.A), pinch: R.pinch, profile: R.pts,
     };
   } catch (e) {
-    const msg = String((e as Error)?.message ?? e);
-    return empty(msg.startsWith('err.') ? msg : 'err.calc:' + msg);
+    return empty(errCode(errText(e)));
   }
 }

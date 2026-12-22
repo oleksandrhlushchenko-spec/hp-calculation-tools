@@ -244,7 +244,7 @@ export function cbRows(r: Result, ps: PipeState, fMin: number, fMax: number): Cb
     const branches: CbRow[] = [];
     for (const x of types) {
       const c = model(x.model), cn = c?.cn;
-      const h2 = st.hin + (h2s - st.hin) / x.eta;
+      const h2 = st.hin + r.kq * (h2s - st.hin) / x.eta;
       for (const [cnt, vfd] of [[x.nf, false], [x.nv, true]] as [number, boolean][]) {
         if (cnt <= 0) continue;
         const mx = x.m1 * (vfd ? fMax / 50 : 1), mn = vfd ? x.m1 * fMin / 50 : 0;

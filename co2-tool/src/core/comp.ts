@@ -187,14 +187,17 @@ export function evalStage(key: StageKey, st: StageState, types: CmpType[], fMin:
   const res: TypeRes[] = sel.map(t => {
     const c = model(t.model)!, P = c.U ?? (trans ? c.t : c.S);
     const x = c.U || trans ? st.pout / 1e5 : so.T;
-    const envX0 = c.env.ax === 'p' ? st.pin / 1e5 : to, envY0 = c.env.ax === 't' ? so.T : st.pout / 1e5;
+    // where the operating point lies in the application limits
+    const envX = c.env.ax === 'p' ? st.pin / 1e5 : to, envY = c.env.ax === 't' ? so.T : st.pout / 1e5;
+    const row = (q: { m1: number; P1: number; eta: number; inPoly: boolean }): TypeRes => ({ model: t.model, nf: t.nf, nv: t.nv, ok: q.eta > 0.1 && q.eta < 1 && q.m1 > 0, to, x, trans, m1: q.m1, P1: q.P1, eta: q.eta,
+      run: 0, nvr: 0, f: 0, m: 0, P: 0, T2: NaN, inEnv: inside(c.env.poly, envX, envY), inPoly: q.inPoly, envX, envY });
     if (phys && c.ph && c.vol) {
       const L = Math.log(st.pout / st.pin), r = physAt(c, to, L, 1 / vin, h2sA - hin)!;
       const eta = r.m * (h2sA - hin) / r.P;
       const inPoly = to >= c.ph.to[0] - 0.5 && to <= c.ph.to[1] + 0.5 && L >= c.ph.L[0] - 0.02 && L <= c.ph.L[1] + 0.02;
-      return { model: t.model, nf: t.nf, nv: t.nv, ok: eta > 0.1 && eta < 1 && r.m > 0, to, x, trans, m1: r.m, P1: r.P, eta, run: 0, nvr: 0, f: 0, m: 0, P: 0, T2: NaN, inEnv: inside(c.env.poly, envX0, envY0), inPoly, envX: envX0, envY: envY0 };
+      return row({ m1: r.m, P1: r.P, eta, inPoly });
     }
-    if (!P) return { model: t.model, nf: t.nf, nv: t.nv, ok: false, to, x, trans, m1: 0, P1: 0, eta: NaN, run: 0, nvr: 0, f: 0, m: 0, P: 0, T2: NaN, inEnv: false, inPoly: false, envX: NaN, envY: NaN };
+    if (!P) return { ...row({ m1: 0, P1: 0, eta: NaN, inPoly: false }), inEnv: false, envX: NaN, envY: NaN };
     let { eta, m1, inPoly } = rate(P, x, st.pout);
     // separate subcritical (S) and transcritical (t) polynomials do not meet at the critical pressure (up to ~10 % in
     // efficiency): between BLEND[0] and BLEND[1] the two are blended smoothly, each at its own side of the critical point
@@ -204,9 +207,7 @@ export function evalStage(key: StageKey, st: StageState, types: CmpType[], fMin:
       const u = (st.pout - BLEND[0]) / (BLEND[1] - BLEND[0]), w = u * u * (3 - 2 * u);
       eta = (1 - w) * a.eta + w * b.eta; m1 = (1 - w) * a.m1 + w * b.m1; inPoly = a.inPoly || b.inPoly;
     }
-    const P1 = m1 * (h2sA - hin) / eta;
-    const envX = c.env.ax === 'p' ? st.pin / 1e5 : to, envY = c.env.ax === 't' ? so.T : st.pout / 1e5;
-    return { model: t.model, nf: t.nf, nv: t.nv, ok: eta > 0.1 && eta < 1 && m1 > 0, to, x, trans, m1, P1, eta, run: 0, nvr: 0, f: 0, m: 0, P: 0, T2: NaN, inEnv: inside(c.env.poly, envX, envY), inPoly, envX, envY };
+    return row({ m1, P1: m1 * (h2sA - hin) / eta, eta, inPoly });
   });
   if (res.some(r => !r.ok)) warn.push(trans ? 'cw.notrans' : 'cw.nopoly');
   const ok = res.filter(r => r.ok);

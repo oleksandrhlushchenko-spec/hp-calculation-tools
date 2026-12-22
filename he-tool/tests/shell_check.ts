@@ -117,6 +117,10 @@ for (const [n, c] of cases) {
 {
   const r = solveShell({ geom: g({ Np: 2, Lbc: 0.15 }), kind: 'liq', placeA: 'shell', fluid: water, pIn: 3e5, tIn: 10, target: { by: 'm' }, m: 0.2, sec: { fluid: { name: 'MEG', incomp: true, frac: 0.4 }, tIn: -8, V: 3 }, arrangement: 'counter' });
   ok('liquid A near freezing', r.ok || /^err\.(target|dp)/.test(r.err ?? ''), `${r.ok ? 'ok ' + r.warn.join(',') : r.err}`);
+  // the cooling below the freezing point must not change the balance: duty per kelvin as with a tube inlet above it
+  const at = (tIn: number) => solveShell({ geom: g({ Np: 2, Lbc: 0.15 }), kind: 'liq', placeA: 'shell', fluid: water, pIn: 3e5, tIn: 10, target: { by: 'm' }, m: 0.2, sec: { fluid: { name: 'MEG', incomp: true, frac: 0.4 }, tIn, V: 3 }, arrangement: 'counter' }).Q / (10 - tIn);
+  const k0 = at(0.5), k1 = at(-2), k2 = at(-8);
+  ok('duty per kelvin of approach across the freezing point', Math.abs(k1 / k0 - 1) < 0.1 && Math.abs(k2 / k0 - 1) < 0.25, `${k0.toFixed(0)} / ${k1.toFixed(0)} / ${k2.toFixed(0)} W/K at 0.5 / −2 / −8 °C`);
 }
 if (fails) { console.log(fails + ' FAILED'); process.exit(1); }
 console.log('all shell-and-tube checks passed');

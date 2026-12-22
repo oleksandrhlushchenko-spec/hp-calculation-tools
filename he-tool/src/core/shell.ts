@@ -12,6 +12,7 @@ import { getFluid, molarMass, type Fluid, type FState, type Sat, type FluidSpec 
 import { hSingle, hEvap, hCond, hSuper, dpdzTP, momFlux, rhoCharge, fDarcy, type EvapCorr, type CondCorr, type NbFloor } from './refside';
 import type { Kind, Target } from './coil';
 import type { Side } from './plate';
+import { flowRoot, errCode, errText, FAIL, type Trial, type FlowEnd } from './flow';
 import { fBoilMix, hCondMix } from './glide';
 import {
   shellAreas, shellGeomErrors, bdH, bdDp, etaLowFin, hCondShell, hMicroBoil, hMicroCond, dpChoi, microSingleE,
@@ -74,6 +75,8 @@ interface Ctx {
   /** side A: the lowest allowed pressure (Pa; below it the pressure drop is taken as impossible); a liquid A: the
    *  enthalpy at its freezing point (below it the properties stay at the freezing point) and whether it was reached */
   pAmin: number; hAmin: number; frozeA: boolean;
+  /** the lower and the higher inlet temperature of the two sides, K */
+  Tlo: number; Thi: number;
   /** micro-fin tubes: the correlation parameters met outside their data ranges in the final run */
   mfOut: Set<string>;
   /** smooth tubes: the nucleate-boiling floor of flow boiling (reduced pressure set per call) */
@@ -91,10 +94,25 @@ function stA(c: Ctx, p: number, h: number): St {
     const st = c.F.ph(p, c.hAmin), T = st.T - (c.hAmin - h) / st.cp;
     return { p, h, T, st: { ...st, T } };
   }
-  const st = c.F.ph(p, h);
+  let st: FState;
+  try { st = c.F.ph(p, h); } catch (e) {
+    // an iterate past every state of the fluid (small flow, large area): properties 5 K beyond the inlet
+    // temperatures, the temperature extrapolated; no converged result lies there
+    const at = (T: number) => { const s = c.F.ph(p, c.F.hPT(p, T)); return { p, h, T: T + (h - s.h) / s.cp, st: { ...s, T: T + (h - s.h) / s.cp } }; };
+    const lo = at(c.Tlo - 5); if (h < lo.st.h) return lo;
+    const hi = at(c.Thi + 5); if (h > hi.st.h) return hi;
+    throw e;
+  }
   // a liquid that flashes on its pressure drop: the drop is too large for this duty
   if (c.inp.kind === 'liq' && st.ph === 'tp') throw new Error('err.dp');
   return { p, h, T: st.T, st };
+}
+/** enthalpy of side A at the inlet temperature of side B; outside the range of a liquid (freezing point, upper limit of a
+ *  brine) by the same extrapolation as in stA and Fluid.ph */
+function hAtB(c: Ctx, p: number, hInA: number): number {
+  try { return c.F.hPT(p, c.TBin); } catch { /* out of the range of the fluid */ }
+  const s = stA(c, p, Math.max(hInA, c.hAmin)), low = Number.isFinite(c.hAmin) && c.TBin < s.T ? c.F.ph(p, c.hAmin) : null;
+  return low ? c.hAmin - low.cp * (low.T - c.TBin) : hInA + 1.2 * s.st.cp * (c.TBin - s.T);
 }
 /** a stream after giving away the heat dQ (W) and losing the pressure dp */
 function adv(c: Ctx, isA: boolean, m: number, s: St, dQ: number, dp: number): St {
@@ -441,7 +459,7 @@ function solveAtFlow(c: Ctx, mA: number, hInA: number, pFix: { pIn?: number; pOu
   let bLo: number, bHi: number;
   {
     const pA = pFix.pIn ?? pFix.pOut!;
-    const other = aTube ? c.F.ph(pA, hInA).T : (() => { try { return c.F.hPT(pS, c.TBin); } catch { return hInA; } })();
+    const other = aTube ? c.F.ph(pA, hInA).T : hAtB(c, pS, hInA);
     bLo = Math.min(inS, other) / sc; bHi = Math.max(inS, other) / sc;
     const pad = aTube ? 0.5 : 0.5; bLo -= pad; bHi += pad;
   }
@@ -487,6 +505,10 @@ function solveAtFlow(c: Ctx, mA: number, hInA: number, pFix: { pIn?: number; pOu
     const cold = anderson(G, [...new Array(nC).fill(inS / sc), ...(withDp ? [0] : [])], 1e-3, 120);
     if (cold.res < sol.res) sol = { ...cold, it: cold.it + sol.it };
   }
+  // a balance reached only with an outlet beyond the inlet temperature of the other stream (a compartment too large for
+  // its flow) is no solution: that distance counts as the residual
+  const xIn = clampX(sol.x);
+  sol.res = Math.max(sol.res, ...sol.x.map((v, i) => Math.abs(v - xIn[i])));
   const aux = sol.aux;
   let r = aux.r, shell = aux.shell;
   if (keep) {
@@ -554,14 +576,18 @@ export function solveShell(inp: ShellInput): ShellResult {
     const tubeOutAtL = g.Np % 2 === 1;
     const startAtL = inp.arrangement === 'counter' ? tubeOutAtL : !tubeOutAtL;
     const order = a.comp.map((_, i) => (startAtL ? a.comp.length - 1 - i : i));
+    const TA0 = (inp.kind === 'evap' ? inp.te ?? inp.sec.tIn : inp.tIn ?? inp.sec.tIn) + K;
     const c: Ctx = {
       inp, g, a, F, S, aTube, mB, pB, TBin, TBmin, TBmax, bProps, nSub, order,
       hc: !!(HC.has(inp.fluid.name) || inp.fluid.mix?.ids.every(id => HC.has(id))),
       RwL: Math.log(a.Dr / a.Di) / (2 * Math.PI * g.kTube), rfi: inp.rfi ?? 0, rfo: inp.rfo ?? 0, kT: inp.kT ?? 1, kS: inp.kS ?? 1,
       mixc: inp.mixCorr !== false, pAmin: 0, hAmin: -Infinity, frozeA: false, mfOut: new Set(), nb: { pr: 0, M: molarMass(F) },
+      Tlo: Math.min(TBin, TA0), Thi: Math.max(TBin, TA0),
     };
     // inlet of side A (as in the plate model)
     let hIn: number, pFix: { pIn?: number; pOut?: number };
+    const range = inp.kind === 'liq' ? F.liqRange() : null, lo = range?.lo ?? (inp.fluid.name === 'Water' ? 0.01 : -Infinity), hi = range?.hi ?? Infinity;
+    const liqText = range?.text ?? lo.toFixed(1) + ' … ';
     if (inp.kind === 'evap') {
       if (!(inp.te !== undefined && inp.te + K < F.Tc)) return empty('err.te');
       const pOut = F.pSat(inp.te + K, 1);
@@ -586,14 +612,15 @@ export function solveShell(inp: ShellInput): ShellResult {
     } else {
       if (!(inp.pIn! > 0 && inp.tIn !== undefined)) return empty('err.in');
       pFix = { pIn: inp.pIn };
+      if (range && (inp.tIn < lo || inp.tIn > hi)) return empty('err.liqT:' + liqText);
       if (inp.kind === 'gc' && !(inp.pIn! > F.pc)) warn.push('w.gcsub');
       hIn = F.hPT(inp.pIn!, inp.tIn + K);
     }
     c.pAmin = 0.25 * (pFix.pIn ?? pFix.pOut!);
     let tAmin = NaN;
     if (inp.kind === 'liq') {
-      const lo = F.incomp ? F.tFreeze() - K : inp.fluid.name === 'Water' ? 0.01 : -Infinity, hi = F.incomp ? F.A.Tmax() - K : Infinity;
-      if (inp.tIn! < lo || inp.tIn! > hi) return empty('err.liqT:' + lo.toFixed(1) + ' … ' + hi.toFixed(1));
+      if (inp.tIn! < lo || inp.tIn! > hi) return empty('err.liqT:' + liqText);
+      if (inp.target.by === 'tout' && (inp.target.v < lo || inp.target.v > hi)) return empty('err.liqOut:' + liqText);
       if (Number.isFinite(lo)) { tAmin = lo; try { c.hAmin = F.hPT(pFix.pIn!, lo + K + 0.05); } catch { /* no limit */ } }
       if (F.ph(pFix.pIn!, hIn).ph === 'tp') return empty('err.in');
     }
@@ -638,58 +665,31 @@ export function solveShell(inp: ShellInput): ShellResult {
       m = inp.m!;
     } else {
       const sign = inp.kind === 'evap' || (inp.kind === 'liq' && inp.tIn! < inp.sec.tIn) ? 1 : -1;
-      // a flow at which the solution fails (pressure drop, properties) is taken as too much flow
       let lastErr = '';
-      const resid = (mm: number): { s: Solve1 | null; f: number } => {
+      const trial = (mm: number): Trial<Solve1> => {
         try { const s = run(mm); const o = outA(s); return { s, f: sign * (o.h - hTarget(o.p)) }; }
-        catch (e) { lastErr = String((e as Error)?.message ?? e); warm = undefined; return { s: null, f: -1e9 }; }
+        catch (e) { lastErr = errText(e); warm = undefined; return { s: null, f: FAIL }; }
       };
       const TA = inp.kind === 'evap' ? inp.te! : inp.kind === 'cond' ? inp.tc! : inp.tIn!;
       const qGuess = 0.6 * mB * b0.cp * Math.abs(inp.sec.tIn - TA);
       let dh = Math.abs(hTarget(pFix.pIn ?? pFix.pOut!) - hIn);
       if (!(dh > 1)) dh = 1e5;
-      type RR = ReturnType<typeof resid>;
-      // a root from a start: walk in the direction the residual points (it falls with the flow) until the sign
-      // changes, then a secant on log m, safeguarded (bisection when an end failed or the step hugs an end)
-      const solveFrom = (mS: number, rS: RR): { m: number; r: RR; r1: RR; r2: RR } | null => {
-        let m1 = mS, r1 = rS;
-        const step = r1.f > 0 ? 2 : 0.5;
-        let m2 = m1 * step;
-        let r2 = resid(m2);
-        for (let k = 0; k < 40 && r1.f * r2.f > 0; k++) { m1 = m2; r1 = r2; m2 = m1 * step; r2 = resid(m2); }
-        if (r1.f * r2.f > 0) return null;
-        let side = 0;
-        let best = Math.abs(r1.f) < Math.abs(r2.f) ? { m: m1, r: r1 } : { m: m2, r: r2 };
-        for (let k = 0; k < 40; k++) {
-          const lm1 = Math.log(m1), lm2 = Math.log(m2);
-          let lm = lm2 - r2.f * (lm2 - lm1) / (r2.f - r1.f);
-          const lo = Math.min(lm1, lm2), w = Math.abs(lm2 - lm1);
-          if (!r1.s || !r2.s || !(lm > lo + 0.05 * w && lm < lo + 0.95 * w)) lm = (lm1 + lm2) / 2;
-          const mm = Math.exp(lm);
-          const rr = resid(mm);
-          if (Math.abs(rr.f) < Math.abs(best.r.f)) best = { m: mm, r: rr };
-          if (Math.abs(rr.f) < 20 || Math.abs(lm2 - lm1) < 1e-7) break;
-          if (rr.f * r2.f < 0) { m1 = m2; r1 = r2; side = 0; } else { if (side === -1) r1 = { ...r1, f: r1.f / 2 }; side = -1; }
-          m2 = mm; r2 = rr;
-        }
-        return { ...best, r1, r2 };
-      };
       const m0 = inp.m && inp.m > 0 ? inp.m : qGuess / dh;
-      const sol = solveFrom(m0, resid(m0));
-      if (!sol) return empty(lastErr ? (lastErr.startsWith('err.') ? lastErr : 'err.calc:' + lastErr) : 'err.target');
-      let best: { m: number; r: RR } = sol;
+      const sol = flowRoot(trial, m0);
+      if ('none' in sol) return empty(lastErr ? errCode(lastErr) : 'err.target');
+      let best: FlowEnd<Solve1> = sol;
       // the target lies only beyond a flow that fails (usually the pressure drop): report that failure
-      if (!best.r.s || (Math.abs(best.r.f) > 2000 && (!sol.r1.s || !sol.r2.s) && lastErr)) return empty(lastErr.startsWith('err.') ? lastErr : 'err.calc:' + lastErr);
+      if (!best.r.s || (Math.abs(best.r.f) > 2000 && (!sol.a.r.s || !sol.b.r.s) && lastErr)) return empty(errCode(lastErr));
       // a single-phase side in laminar–turbulent transition can make the outlet turn back with the flow: then there
       // are more roots above this one. The one at the largest flow (turbulent) is the design point; the lower one is
       // named in a warning
       if (inp.kind === 'liq' || inp.kind === 'gc') {
         for (const k of [1.5, 2, 3, 4, 6, 8, 12, 16]) {
-          const mk = best.m * k, rk = resid(mk);
+          const mk = best.m * k, rk = trial(mk);
           if (!rk.s) break;
           if (rk.f > 0) {
-            const up = solveFrom(mk, rk);
-            if (up && up.r.s && Math.abs(up.r.f) < 2000) { warn.push('w.st.roots:' + (best.m * 3600).toFixed(0)); best = up; }
+            const up = flowRoot(trial, mk, { first: rk });
+            if (!('none' in up) && up.r.s && Math.abs(up.r.f) < 2000) { warn.push('w.st.roots:' + (best.m * 3600).toFixed(0)); best = up; }
             break;
           }
         }
@@ -699,6 +699,9 @@ export function solveShell(inp: ShellInput): ShellResult {
     }
     c.frozeA = false; c.mfOut.clear(); c.nb.hit = false;
     const fin = run(m, true);
+    // the residual is in K (B in the shell), kJ/kg (A in the shell) and kPa (DX inlet pressure): a stall at a few
+    // hundredths is harmless (a kink of the correlations near dry-out), tenths are not
+    if (fin.res >= 0.2) return empty('err.st.conv');
     const r = fin.r;
     // side A in and out
     const pInA = fin.pInA;
@@ -724,9 +727,9 @@ export function solveShell(inp: ShellInput): ShellResult {
     if (!aTube && ReT < 2300) warn.push('w.st.lamT');
     if (S.incomp && Math.min(...r.pts.map(p => Math.min(p.TT, p.TS))) < TBmin - K) warn.push('w.pl.freezeB:' + (TBmin - K - 0.05).toFixed(1));
     if (inp.kind === 'evap' && inp.sec.fluid.name === 'Water' && !inp.sec.fluid.incomp && Math.min(...r.pts.map(p => p.TT)) < 0.5) warn.push('w.pl.freeze');
-    // the residual is in K (B in the shell), kJ/kg (A in the shell) and kPa (DX inlet pressure): a stall at a few
-    // hundredths is harmless (a kink of the correlations near dry-out), tenths are not
-    if (fin.res >= 0.2) return empty('err.st.conv');
+    // the pressure drop lifts the inlet saturation t above the source: the refrigerant would heat side B
+    if (inp.kind === 'evap' && stIn.sat && stIn.sat.Tl > TBin) return empty('err.dp');
+    if (inp.kind === 'liq' && F.incomp && stOut.T > F.A.Tmax()) return empty('err.liqOut:' + liqText);
     if (fin.res >= 0.02) warn.push('w.st.conv');
     if (inp.target.by !== 'm') {
       // the outlet must meet the target: a flow search that ended away from it is a failure, not an answer
@@ -768,7 +771,6 @@ export function solveShell(inp: ShellInput): ShellResult {
       U, UA, lmtd, pinch: r.pinch, areaTP: aTube ? r.areaTP / a.Ao : fin.shell.filter(s => s.s.st.ph === 'tp').length / fin.shell.length, profile: r.pts, cells: r.cells,
     };
   } catch (e) {
-    const msg = String((e as Error)?.message ?? e);
-    return empty(msg.startsWith('err.') ? msg : 'err.calc:' + msg);
+    return empty(errCode(errText(e)));
   }
 }

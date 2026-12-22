@@ -230,7 +230,7 @@ p.info { padding: 18px 4px; color: var(--muted); margin: 0; }
 .cmpt thead th { text-align: right; } .cmpt thead th:first-child { text-align: left; }
 .serc button:disabled { opacity: .5; cursor: not-allowed; }
 .plot .c-flash { stroke: var(--mp); stroke-width: 1.8; }
-.plot .c-mt { stroke: var(--mt); stroke-width: 1.8; } .plot .c-inj { stroke: var(--hp); stroke-width: 1.8; } .plot .c-mt2 { stroke: var(--mt2); stroke-width: 1.8; }
+.plot .c-mt { stroke: var(--mt); stroke-width: 1.8; } .plot .c-inj { stroke: var(--hp); stroke-width: 1.8; } .plot .c-msc { stroke: var(--accent); stroke-width: 1.8; } .plot .c-mt2 { stroke: var(--mt2); stroke-width: 1.8; }
 .plot .c-lt2 { stroke: var(--lp2); stroke-width: 1.8; }
 table.pipes select.pmat { font: 12px var(--sans); padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel2); color: var(--ink); }
 table.pipes input.len { width: 64px; font: 12px var(--sans); padding: 2px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel2); color: var(--ink); text-align: right; }

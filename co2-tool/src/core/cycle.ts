@@ -13,6 +13,10 @@ import type { AutoSet } from './autopick';
 /** s1 - single stage; s1p - single stage + parallel compressor; s2 - two-stage (booster) with MT evaporators at the
  *  HP suction; s2p - two-stage + parallel compressor */
 export type SysType = 's1' | 's1p' | 's2' | 's2p';
+/** a two-stage plant (LP and HP compressors) */
+export const isTwo = (i: { sys: SysType }) => i.sys === 's2' || i.sys === 's2p';
+/** a plant with a parallel compressor for the flash gas */
+export const isPar = (i: { sys: SysType }) => i.sys === 's1p' || i.sys === 's2p';
 export interface Inputs {
   sys: SysType;
   Te: number; SH: number;          // LT evaporation temperature, C; superheat at the evaporator outlet, K
@@ -137,11 +141,11 @@ export type PtId = '1' | 'i1' | 'ix' | 'i1s' | 'i2' | 'pm' | 'i3' | 'b1' | 'b1x'
   | 'u1' | 'u2' | 'u3' | 'v1' | 'v2' | 'v3' | 'y1' | 'y2' | 'y3' | 'z1' | 'z2' | 'z3'
   | 'k1' | 'k2' | 'k3' | 'ss';   // MT-suction subcooler: liquid after it, cold inlet, cold outlet; single stage: evaporator gas at the suction before the mixing   // pumped lines: circulation-receiver liquid, after the pump, evaporator outlet (LT-1, LT-2, MT-1, MT-2)
 export const PT_IDS: PtId[] = ['1', 'i1', 'b6', 'b1x', 'b1', 'b2', 'ix', 'i1s', 'i2', 'pm', 'ms', 'i3a', 'j', 'i3', 'c2', '2s', 'p2', 'p2s', '2', '2x', 'a', 'b', 'c', '3', '3s', '3x', 'r0', 'r', 'L', 'Lx', 'V', 'F', 'Fx', '5', '6', '7', '1x', 'Ly', 'b5', 'm5', 'm6', 'n5', 'n6', 'n1', 'n2', 'u1', 'u2', 'u3', 'v1', 'v2', 'v3', 'y1', 'y2', 'y3', 'z1', 'z2', 'z3', 'k1', 'k2', 'k3', 'ss'];
-/** the narrowest place of a gas-cooler stage; q is the share of the whole gas-cooler load counted from the cold end */
-/** GC-4: air-cooled, brings the gas to T3; q1 is its share of the whole gas-cooler load (from the cold end) */
 /** AC exchanger between the HPV and the receiver; dT is the smallest water - CO2 temperature difference */
 export interface AcHx { on: boolean; Q: number; mw: number; dT: number; Tin: number; Tout: number }
+/** GC-4: air-cooled, brings the gas to T3; q1 is its share of the whole gas-cooler load (from the cold end) */
 export interface AirGc { on: boolean; en: boolean; Q: number; Tin: number; Tout: number; pin: number; pout: number; q0: number; q1: number }
+/** the narrowest place of a gas-cooler stage; q is the share of the whole gas-cooler load counted from the cold end */
 export interface Stage { en: boolean; last: boolean; Q: number; mw: number; dT: number; q: number; T: number; Tw: number; on: boolean; q0: number; q1: number; Tin: number; Tout: number; pin: number; pout: number }
 export const ED_KEYS = ['CM', 'IC', 'CM2', 'CMP', 'DMIX', 'DL', 'GC1', 'GC2', 'GC3', 'GC4', 'SC', 'IHX2', 'HPV', 'AC', 'FGV', 'MIX', 'IHX', 'IHX3', 'EEV', 'EEV2', 'EEVMT', 'EPR', 'PU1', 'CR1', 'PU2', 'CR2', 'PU3', 'CR3', 'PU4', 'CR4', 'SL', 'SL2', 'SL3', 'CM4', 'CM5', 'LMIX', 'INJ', 'MSC', 'EEVSC', 'SCMIX'] as const;
 export type EdKey = typeof ED_KEYS[number];
@@ -154,7 +158,9 @@ export interface Result {
   pt: Record<PtId, Point>;
   pm: Partial<Record<PtId, number>>; // mass flow through every point, kg/s
   pe: number; pS: number; pD: number; pMT: number; pmid: number;
-  PR: number; PR1: number; PR2: number; PR3: number; eta: number; eta2: number; eta3: number;
+  PR: number; PR1: number; PR2: number; PR3: number;
+  eta: number; eta2: number; eta3: number; eta4: number; eta5: number;   // isentropic efficiencies in use (manual or of the compressor models)
+  kq: number;                      // share of the compressor work that stays in the gas, 1 - cLoss
   Vact: number; VactHP: number; VactP: number; VactLT2: number; PR4: number; PR5: number; VactMT2: number; // suction volume flows, m3/h
   x: number;                       // vapour quality after the HPV (flash-gas share of the GC flow)
   x5: number; x5MT: number;        // vapour quality at the LT / MT evaporator inlet
@@ -204,27 +210,27 @@ function stageOut(pIn: number, pOut: number, hIn: number, hLo: number, Twi: numb
   return hi;
 }
 
-/** the system has no receiver (see solve) */
 /** the MT-suction subcooler: two-stage or single-stage MT plant with a receiver, every evaporator line direct
  *  expansion (with a pumped line the subcooled liquid would only feed a circulation receiver) */
 export function mscAvail(i: Inputs): boolean {
-  const two = i.sys === 's2' || i.sys === 's2p';
+  const two = isTwo(i);
   const pumped = i.feed === 'pump' || (i.lt2Mode === 'on' && i.feed2 === 'pump') || (two && !i.noMT && i.feedMT === 'pump') || (hasMT2(i) && i.feedMT2 === 'pump');
   return (two || !!i.mainMT) && !pumped;
 }
+/** the system has no receiver (see solveCycle0) */
 export function noReceiver(i: Inputs): boolean {
-  const two = i.sys === 's2' || i.sys === 's2p', par = i.sys === 's1p' || i.sys === 's2p';
+  const two = isTwo(i), par = isPar(i);
   return !par && i.feed === 'pump' && (i.lt2Mode !== 'on' || i.feed2 === 'pump') && (!two || (i.feedMT === 'pump' && (i.mt2Mode !== 'on' || i.feedMT2 === 'pump')));
 }
-/** the cycle; with compressor models the efficiency of every stage comes from its compressors at the operating
- *  point, found by a fixed point (the efficiencies change the discharge states and through them the flows) */
 /** the second MT line (own compressor): in a booster with MT evaporators, or beside the main line of a single-stage
  *  MT plant */
-export const hasMT2 = (i: Inputs) => i.mt2Mode === 'on' && (i.sys === 's2' || i.sys === 's2p' ? !i.noMT : !!i.mainMT);
+export const hasMT2 = (i: Inputs) => i.mt2Mode === 'on' && (isTwo(i) ? !i.noMT : !!i.mainMT);
+/** the cycle; with compressor models the efficiency of every stage comes from its compressors at the operating
+ *  point, found by a fixed point (the efficiencies change the discharge states and through them the flows) */
 export function solve(inp: Inputs): Result {
   // LT booster: no MT evaporators (no load, no second MT line, nothing pumped there)
   // and the LT stage discharges into the HP suction (into the parallel one the HP stage would be left without gas)
-  if ((inp.sys === 's2' || inp.sys === 's2p') && inp.noMT) inp = { ...inp, Q0MT: 0, mt2Mode: 'off', feedMT: 'dx', lpTo: 'mt' };
+  if (isTwo(inp) && inp.noMT) inp = { ...inp, Q0MT: 0, mt2Mode: 'off', feedMT: 'dx', lpTo: 'mt' };
   if (!inp.cmpSrc || inp.cmpSrc === 'eta') return solveCycle(inp);
   const key: Record<StageKey, 'eta' | 'eta2' | 'eta3' | 'eta4' | 'eta5'> = { CM: 'eta', HP: 'eta2', PAR: 'eta3', LT2: 'eta4', MT2: 'eta5' };
   let i2: Inputs = { ...inp }, r = solveCycle(i2), ev: StageRes[] = [];
@@ -248,7 +254,7 @@ export function solve(inp: Inputs): Result {
 }
 /** with liquid injection the injected flow is part of the liquid balance and depends on the cycle: fixed point */
 function solveCycle(inp: Inputs): Result {
-  const two = inp.sys === 's2' || inp.sys === 's2p';
+  const two = isTwo(inp);
   if (inp.injMode !== 'on' || !two) return solveCycle0({ ...inp, _inj: 0 });
   // residual f(g) = need(g) - g is nearly linear: secant steps from g = 0 and g = need(0)
   let g0 = 0, r = solveCycle0({ ...inp, _inj: 0 });
@@ -263,19 +269,108 @@ function solveCycle(inp: Inputs): Result {
   }
   return r;
 }
+/** what a plant consists of at this operating point */
+interface Parts {
+  sy: SysType; two: boolean; par: boolean; lt2: boolean; mt2: boolean; noMT: boolean;
+  /** no receiver at all / in a two-stage plant */ nr: boolean; nr2: boolean;
+  /** several compressors on the discharge header; LP gas to the parallel suction */ hdr: boolean; lpp: boolean;
+  ihx1: boolean; ihx2: boolean; ihx3: boolean; scOn: boolean; acOn: boolean;
+  /** water gas coolers 1..3 and the air one */ gc: boolean[]; airOn: boolean;
+  /** the MT-suction subcooler: fitted / working */ mscOn: boolean; mscAct: boolean;
+  /** liquid injection: any flow / a flow worth a point */ injOn: boolean; injected: boolean;
+  /** pumped lines LT-1, LT-2, MT-1, MT-2 */ pumped: boolean[];
+  /** pressure drops of the discharge line and of the MT suction line */ dl: boolean; mtLine: boolean;
+  /** flash gas after the HPV */ flash: boolean }
+/** the point belongs to this plant */
+function pointShown(id: PtId, c: Parts): boolean {
+  const { acOn, airOn, dl, flash, gc, hdr, ihx2, injected, lpp, lt2, mscAct, mscOn, mt2, mtLine, noMT, nr, par, pumped, scOn, sy, two } = c;
+  if ((id === 'V' || id === 'F' || id === 'Fx') && !flash) return false;
+  if (nr && (two ? ['m5', 'm6', 'y1'] : ['5', '6', '7', 'u1']).includes(id)) return false;   // the receiver is the circulation receiver of that line
+  if (id === 'i3a') return false;                                // kept for the exergy balance only
+  if (id === 'k1') return mscOn;
+  if (id === 'k2' || id === 'k3') return mscAct;
+  if (id === 'ss') return !two && mscAct;
+  if (noMT && two && (id === 'm5' || id === 'm6' || id === 'ms')) return false;   // LT booster: no MT evaporator
+  if (id === 'j') return injected;
+  if (['i1', 'i1s', 'i2', 'i3', 'm5', 'm6'].includes(id)) return two;
+  if (['b6', 'b1x', 'b1', 'b2', 'b5', 'Ly'].includes(id)) return lt2;
+  if (id === 'ix') return two && lt2;
+  if (id === 'n5' || id === 'n6' || id === 'n1' || id === 'n2') return mt2;
+  if (/^[uvyz][123]$/.test(id)) return pumped['uvyz'.indexOf(id[0])];
+  if (id === 'ms') return two && mtLine;
+  if (id === 'c2') return hdr;
+  if (['p2', 'p2s'].includes(id)) return par;
+  if (id === 'pm') return lpp;
+  if (id === '3x' || id === 'Fx') return ihx2;
+  if (id === '3s') return scOn;
+  if (id === 'r0') return acOn;
+  // a disabled gas cooler or a line without a pressure drop adds no point of its own
+  if (id === 'a') return gc[1];
+  if (id === 'b') return gc[2];
+  if (id === 'c') return airOn;
+  if (id === '2x') return dl;
+  if (id === 'F') return !par && !nr;
+  if (id === '7') return sy === 's1';
+  if (id === 'V') return flash;
+  return true;
+}
+/** the exergy loss belongs to this plant */
+function lossShown(k: EdKey, c: Parts): boolean {
+  const { sy, two, par, nr, nr2, lt2, mt2, hdr, ihx1, ihx2, ihx3, scOn, acOn, airOn, mscOn, mscAct, injOn, gc, pumped, mtLine } = c;
+  if (k === 'EEVMT') return (two && !nr2) || mt2;
+  if (k === 'IC' || k === 'CM2') return two;
+  if (k === 'EPR') return two && mtLine;
+  if (k === 'CM4' || k === 'EEV2' || k === 'SL2') return lt2;
+  if (k === 'CM5' || k === 'SL3') return mt2;
+  if (/^(PU|CR)[1-4]$/.test(k)) return pumped[+k[2] - 1];
+  if (k === 'IHX3') return ihx3;
+  if (k === 'LMIX') return two && lt2;
+  if (k === 'INJ') return injOn;
+  if (k === 'MSC') return mscOn;
+  if (k === 'EEVSC') return mscAct;
+  if (k === 'SCMIX') return !two && mscAct;
+  if (k === 'CMP') return par;
+  if (k === 'DMIX') return hdr;
+  if (k === 'IHX2') return ihx2;
+  if (k === 'IHX') return ihx1;
+  if (k === 'FGV') return !par && !nr;
+  if (k === 'MIX') return sy !== 's1p' && !(nr && !two);
+  if (k === 'EEV') return !(nr && !two);
+  if (k === 'AC') return acOn;
+  if (k === 'GC4') return airOn;
+  if (k === 'SC') return scOn;
+  if (k === 'GC1') return gc[0];
+  if (k === 'GC2') return gc[1];
+  if (k === 'GC3') return gc[2];
+  return true;
+}
+/** temperature profile of the whole gas cooler (share of the load from the cold end) and of each water circuit:
+ *  hs, ps = states between the stages from the hot end, w = water inlet and outlet of the stages */
+function gcProfile(hs: number[], ps: number[], w: number[][], st: Stage[]): Result['prof'] {
+  const h3 = hs[4], span = hs[0] - h3, prof: Result['prof'] = { q: [], T: [], w: [] };
+  const pAt = (h: number) => { for (let k = 0; k < 4; k++) if (h >= hs[k + 1] - 1e-6 && hs[k] - hs[k + 1] > 1e-9) return ps[k + 1] + (h - hs[k + 1]) / (hs[k] - hs[k + 1]) * (ps[k] - ps[k + 1]); return ps[4]; };
+  for (let i = 0; i <= 150; i++) { const f = i / 150, h = h3 + f * span; prof.q.push(f); prof.T.push(Tph(pAt(h), h)); }
+  for (let k = 0; k < 3; k++) {
+    const q: number[] = [], T: number[] = [];
+    if (st[k].on) for (let i = 0; i <= 20; i++) { const f = i / 20; q.push(st[k].q0 + f * (st[k].q1 - st[k].q0)); T.push(w[k][0] + f * (w[k][1] - w[k][0])); }
+    prof.w.push({ q, T });
+  }
+  return prof;
+}
+/** the cycle at given efficiencies and injected flow */
 function solveCycle0(inp: Inputs): Result {
   const bad = (err: string): Result => ({ ok: false, err, warn: [] } as unknown as Result);
   const warn: string[] = [];
   // IHX-1 and IHX-2 can be switched off: no heat exchange and no pressure drop then
   const ihx1 = inp.ihxMode !== 'off';
-  const sy = inp.sys, two = sy === 's2' || sy === 's2p', par = sy === 's1p' || sy === 's2p', ihx2 = (two || par) && inp.ihx2Mode !== 'off';
+  const sy = inp.sys, two = isTwo(inp), par = isPar(inp), ihx2 = (two || par) && inp.ihx2Mode !== 'off';
   const { Te, SH } = inp, eps = ihx1 ? Math.min(1, Math.max(0, inp.eps)) : 0, eps2 = Math.min(1, Math.max(0, inp.eps2));
   if (Te < -50 || Te > 20) return bad('err.te');
   // without a parallel compressor and with every evaporator line pumped there is no receiver: the HPV feeds the
   // circulation receiver of the MT-1 line (two-stage) or of the LT-1 line (single stage) directly; its liquid feeds
   // the other lines, its gas (flash gas and the vapour of that line) goes to the suction
-  const nr = noReceiver(inp), two_ = two;
-  const se = satT(Te), pe = se.p, pg = inp.pgc * 1e5, pr = nr ? (two_ ? satT(inp.TeMT).p : pe) : inp.prec * 1e5;
+  const nr = noReceiver(inp);
+  const se = satT(Te), pe = se.p, pg = inp.pgc * 1e5, pr = nr ? (two ? satT(inp.TeMT).p : pe) : inp.prec * 1e5;
   const dp = (v: number) => Math.max(0, v || 0) * 1e5;
   // suction-line loss set as the loss of saturation temperature, K
   const dts = (p: number, dT: number) => (dT > 0 ? satT(Math.max(-55, satP(p).T - dT)).p : p);
@@ -617,36 +712,10 @@ function solveCycle0(inp: Inputs): Result {
   if (two) pt.i1s.s = s1; else pt['2s'].s = s1;
   if (two) pt['2s'].s = pt.i3.s;
   if (par) pt.p2s.s = lpp ? pt.pm.s : pt.Fx.s;
-  const ids = PT_IDS.filter(id => {
-    if (nr && (two ? ['m5', 'm6', 'y1'] : ['5', '6', '7', 'u1']).includes(id)) return false;   // the receiver is the circulation receiver of that line
-    if (id === 'i3a') return false;                                // kept for the exergy balance only
-    if (id === 'k1') return mscOn;
-    if (id === 'k2' || id === 'k3') return mscAct;
-    if (id === 'ss') return !two && mscAct;
-    if (inp.noMT && two && (id === 'm5' || id === 'm6' || id === 'ms')) return false;   // LT booster: no MT evaporator
-    if (id === 'j') return injOn && gInj > 1e-9;
-    if (['i1', 'i1s', 'i2', 'i3', 'm5', 'm6'].includes(id)) return two;
-    if (['b6', 'b1x', 'b1', 'b2', 'b5', 'Ly'].includes(id)) return lt2;
-    if (id === 'ix') return two && lt2;
-    if (id === 'n5' || id === 'n6' || id === 'n1' || id === 'n2') return mt2;
-    if (/^[uvyz][123]$/.test(id)) return !!pu['uvyz'.indexOf(id[0])];
-    if (id === 'ms') return two && inp.dtsMT > 0;
-    if (id === 'c2') return hdr;
-    if (['p2', 'p2s'].includes(id)) return par;
-    if (id === 'pm') return lpp;
-    if (id === '3x' || id === 'Fx') return ihx2;
-    if (id === '3s') return scOn;
-    if (id === 'r0') return acOn;
-    // a disabled gas cooler or a line without a pressure drop adds no point of its own
-    if (id === 'a') return en[1];
-    if (id === 'b') return en[2];
-    if (id === 'c') return airOn;
-    if (id === '2x') return inp.dpd > 0;
-    if (id === 'F') return !par && !nr;
-    if (id === '7') return sy === 's1';
-    if (id === 'V') return x > 0;
-    return true;
-  }).filter(id => !((id === 'V' || id === 'F' || id === 'Fx') && x <= 0));
+  // what of the plant is there: the points and the losses shown depend on it
+  const parts: Parts = { sy, two, par, nr, nr2, lt2, mt2, hdr, lpp, ihx1, ihx2, ihx3: lt2 && eps3 > 0, scOn, acOn, airOn, mscOn, mscAct, injected: injOn && gInj > 1e-9, injOn: injOn && gInj > 0,
+    gc: en, pumped: pu.map(q => !!q), dl: inp.dpd > 0, mtLine: inp.dtsMT > 0, noMT: !!inp.noMT, flash: x > 0 };
+  const ids = PT_IDS.filter(id => pointShown(id, parts));
   const Q0 = me * (h6 - h5) / (1 + kp[0]), Q0LT2 = lt2 ? me2 * (h6b - hLy) / (1 + kp[1]) : 0, Q0MT = two ? mMT1 * (hMT1 - (nr2 ? hLin : hLy)) / (1 + kp[2]) : 0, Q0MT2 = mt2 ? mMT2 * (hMT2 - hLy) / (1 + kp[3]) : 0;
   // pumps: circulation flow and power of every pumped line
   [Q0, Q0LT2, Q0MT, Q0MT2].forEach((Q, k) => { const q = pu[k]; if (q) { q.mc = Q / (q.ho - q.hp); q.W = q.mc * (q.hp - q.hl); for (const n of [1, 2, 3]) pm[('uvyz'[k] + n) as PtId] = q.mc; } });
@@ -720,45 +789,10 @@ function solveCycle0(inp: Inputs): Result {
   const Ewat = [0, 1, 2].reduce((acc, k) => acc + st[k].mw * (hwd(k) - T0 * swd(k)), 0)
     + (two ? icMw * ((hWater(inp.wico) - hWater(inp.wici)) - T0 * (sWater(inp.wico) - sWater(inp.wici))) : 0);
   const EDtot = ED_KEYS.reduce((acc, k) => acc + ED[k], 0);
-  const edKeys = ED_KEYS.filter(k => {
-    if (k === 'EEVMT') return (two && !nr2) || mt2;
-    if (k === 'IC' || k === 'CM2') return two;
-    if (k === 'EPR') return two && inp.dtsMT > 0;
-    if (k === 'CM4' || k === 'EEV2' || k === 'SL2') return lt2;
-    if (k === 'CM5' || k === 'SL3') return mt2;
-    if (/^(PU|CR)[1-4]$/.test(k)) return !!pu[+k[2] - 1];
-    if (k === 'IHX3') return lt2 && eps3 > 0;
-    if (k === 'LMIX') return two && lt2;
-    if (k === 'INJ') return injOn && gInj > 0;
-    if (k === 'MSC') return mscOn;
-    if (k === 'EEVSC') return mscAct;
-    if (k === 'SCMIX') return !two && mscAct;
-    if (k === 'CMP') return par;
-    if (k === 'DMIX') return hdr;
-    if (k === 'IHX2') return ihx2;
-    if (k === 'IHX') return ihx1;
-    if (k === 'FGV') return !par && !nr;
-    if (k === 'MIX') return sy !== 's1p' && !(nr && !two);
-    if (k === 'EEV') return !(nr && !two);
-    if (k === 'AC') return acOn;
-    if (k === 'GC4') return airOn;
-    if (k === 'SC') return scOn;
-    if (k === 'GC1') return en[0];
-    if (k === 'GC2') return en[1];
-    if (k === 'GC3') return en[2];
-    return true;
-  });
-  // temperature profile of the whole gas cooler (share of the load from the cold end) and of each water circuit
-  const prof = { q: [] as number[], T: [] as number[], w: [] as { q: number[]; T: number[] }[] };
-  const pAt = (h: number) => { for (let k = 0; k < 4; k++) if (h >= hs[k + 1] - 1e-6 && hs[k] - hs[k + 1] > 1e-9) return ps[k + 1] + (h - hs[k + 1]) / (hs[k] - hs[k + 1]) * (ps[k] - ps[k + 1]); return pg; };
-  for (let i = 0; i <= 150; i++) { const f = i / 150, h = h3 + f * span; prof.q.push(f); prof.T.push(Tph(pAt(h), h)); }
-  for (let k = 0; k < 3; k++) {
-    const w = { q: [] as number[], T: [] as number[] };
-    if (st[k].on) for (let i = 0; i <= 20; i++) { const f = i / 20; w.q.push(st[k].q0 + f * (st[k].q1 - st[k].q0)); w.T.push(W3w[k][0] + f * (W3w[k][1] - W3w[k][0])); }
-    prof.w.push(w);
-  }
+  const edKeys = ED_KEYS.filter(k => lossShown(k, parts));
+  const prof = gcProfile(hs, ps, W3w, st);
   return {
-    ok: true, warn, cs, cmp: [], sys: sy, two, par, ihx1, ihx2, mainMT: !two && !!inp.mainMT, noMT: two && !!inp.noMT, ids, pt, pe, pS, pD, pMT, pmid, PR, PR1, PR2, PR3, eta, eta2, eta3,
+    ok: true, warn, cs, cmp: [], sys: sy, two, par, ihx1, ihx2, mainMT: !two && !!inp.mainMT, noMT: two && !!inp.noMT, ids, pt, pe, pS, pD, pMT, pmid, PR, PR1, PR2, PR3, eta, eta2, eta3, eta4, eta5, kq,
     Vact: mc * v1 * 3600, VactHP: two ? mHP * vph(pMT, hi3) * 3600 : NaN, VactP: par ? mP * vph(pFout, hPs) * 3600 : NaN, VactLT2: lt2 ? me2 * vph(pS2, h1b) * 3600 : NaN, PR4: lt2 ? pq / pS2 : NaN, PR5: mt2 ? pD / pS5 : NaN, VactMT2: mt2 ? mMT2 * vph(pS5, hMT2) * 3600 : NaN,
     x, x5: quality(p5, h5), x5MT: two ? quality(pm5, hLy) : NaN, m, me, mf, mMT, mLP: mcE, mHP, mP, pS2, pMT1, pMT2, lpp, pLo,
     Q0, Q0MT, Q0LT2, Q0MT2, Q0tot, W4, W5, me2, mMT1, mMT2, lt2, mt2, x5LT2: lt2 ? quality(p5b, hLy) : NaN, x5MT2: mt2 ? quality(pn5, hLy) : NaN, Tm2: Tc2 - TK, TmMT2: TcMT2 - TK, Qx3, Qgc, Qair, air, Qx, Qx2, Qic, W, W1, W2, W3,
@@ -770,9 +804,9 @@ function solveCycle0(inp: Inputs): Result {
 
 export interface SweepRow { p: number; EER: number; COPt: number; etaEx: number; T2: number; Qgc: number }
 export const P_MIN = 30, P_MAX = 200;
-/** EER over the feasible range of the gas-cooler pressure */
 /** an operating point the optimum may choose: solved, and the discharge pressure within pdLim */
 export const inLim = (inp: Inputs, r: Result) => r.ok && !(inp.pdLim && r.pD / 1e5 > inp.pdLim + 1e-9);
+/** EER over the feasible range of the gas-cooler pressure */
 export function sweep(inp: Inputs, step = 1): SweepRow[] {
   const rows: SweepRow[] = [];
   for (let p = P_MIN; p <= P_MAX + 1e-9; p += step) {
@@ -781,11 +815,14 @@ export function sweep(inp: Inputs, step = 1): SweepRow[] {
   }
   return rows;
 }
+/** what the optimum is sought for: the EER or the total COP */
+export type OptBy = 'EER' | 'COPt';
 /** gas-cooler pressure of maximum EER (cooling) or of maximum total COP (cooling and recovered heat together):
  *  coarse scan, then a fine scan around the best point */
-export type OptBy = 'EER' | 'COPt';
 export function optimum(inp: Inputs, by: OptBy = 'EER'): { p: number; EER: number; COPt: number; by: OptBy } | null {
-  const rows = sweep(inp, 2);
+  let rows = sweep(inp, 2);
+  // a feasible window narrower than the coarse step falls between its points
+  if (!rows.length) rows = sweep(inp, 0.5);
   if (!rows.length) return null;
   let best = { p: rows[0].p, EER: rows[0].EER, COPt: rows[0].COPt, by };
   for (const r of rows) if (r[by] > best[by]) best = { p: r.p, EER: r.EER, COPt: r.COPt, by };
@@ -826,7 +863,7 @@ export function pmap(inp: Inputs, by: OptBy, px: [number, number, number] = [55,
 /** limits of the receiver pressure, bar: the highest evaporation fed from the receiver plus the least valve
  *  difference, and the highest allowed (never above the critical pressure less a margin) */
 export function recLimits(inp: Inputs): [number, number] {
-  const two = inp.sys === 's2' || inp.sys === 's2p';
+  const two = isTwo(inp);
   const Ts = [inp.Te, ...(inp.lt2Mode === 'on' ? [inp.Te2] : []), ...(two ? [inp.TeMT] : []), ...(hasMT2(inp) ? [inp.TeMT2] : [])];
   const lo = satT(Math.max(...Ts)).p / 1e5 + inp.recDp, hi = Math.min(inp.recMax, CRIT.p / 1e5 - 3, inp.prLim ?? Infinity);
   return [lo, hi];

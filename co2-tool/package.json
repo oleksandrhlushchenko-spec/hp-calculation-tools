@@ -1,11 +1,11 @@
 {
   "name": "co2-calculation-tool",
-  "version": "0.24.0",
+  "version": "0.24.1",
   "private": true,
   "description": "CO2 calculation tool: transcritical CO2 refrigeration systems (single / two-stage, parallel compressor)",
   "scripts": {
     "tables": "python3 tools/gen_tables.py",
-    "test": "tsc --noEmit && esbuild tests/check.ts --bundle --platform=node --outfile=out/check.cjs --log-level=warning && node out/check.cjs && esbuild tests/invariants.ts --bundle --platform=node --outfile=out/invariants.cjs --log-level=warning && node out/invariants.cjs && esbuild tests/cmpfile.ts --bundle --platform=node --outfile=out/cmpfile.cjs --log-level=warning && node out/cmpfile.cjs && esbuild tests/indep.ts --bundle --platform=node --outfile=out/indep.cjs --log-level=warning && node out/indep.cjs",
+    "test": "tsc --noEmit && node tools/test.mjs check invariants cmpfile indep state_check",
     "typecheck": "tsc --noEmit",
     "build": "node tools/build.mjs",
     "font": "python3 tools/gen_font.py",

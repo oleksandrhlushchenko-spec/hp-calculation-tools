@@ -203,10 +203,19 @@ interface State { inp: Inputs; tab: string; lang: Lang; open: Record<string, boo
   /** a duty from the HTHP Calculation tool and the notes on how it was taken */ duty?: HePacket; dutyN?: string[] }
 const KEY = 'aircoil.v1';
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+/** inputs from the browser storage; a value of the wrong type (an older or damaged state) takes its default */
+function restoreInputs(saved: Record<string, unknown>): Inputs {
+  const out = { ...clone(DEFAULTS), ...saved } as Record<string, unknown>;
+  for (const [k, d] of Object.entries(DEFAULTS)) {
+    const v = out[k];
+    if (typeof v !== typeof d || v === null || Array.isArray(v) !== Array.isArray(d) || (typeof d === 'number' && !Number.isFinite(v))) out[k] = clone(d);
+  }
+  return out as unknown as Inputs;
+}
 const st: State = { inp: clone(DEFAULTS), tab: 'scheme', lang: 'uk', open: { 'g.kind': true, 'g.fluid': true, 'g.side': true, 'g.air': true, 'g.geom': true, 'g.calc': false, 'g.sec': true, 'g.shell': true, 'g.casc': true } };
 try {
   const saved = typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem(KEY) || 'null') : null;
-  if (saved?.inp) { st.inp = { ...clone(DEFAULTS), ...saved.inp }; st.tab = saved.tab ?? st.tab; st.lang = saved.lang ?? st.lang; if (!tabsOf(st.inp).includes(st.tab)) st.tab = 'scheme'; st.open = { ...st.open, ...(saved.open ?? {}) }; st.theme = saved.theme; if (saved.duty?.duty) { st.duty = saved.duty; st.dutyN = saved.dutyN ?? []; } }
+  if (saved?.inp) { st.inp = restoreInputs(saved.inp); st.tab = saved.tab ?? st.tab; st.lang = saved.lang ?? st.lang; if (!tabsOf(st.inp).includes(st.tab)) st.tab = 'scheme'; st.open = { ...st.open, ...(saved.open ?? {}) }; st.theme = saved.theme; if (saved.duty?.duty) { st.duty = saved.duty; st.dutyN = saved.dutyN ?? []; } }
 } catch { /* fresh start */ }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* ignore */ } };
 
@@ -524,9 +533,7 @@ function pickKind(k: UKind): void {
 function rail(): string {
   let s = `<div class="sysbox"><label class="sysh" for="hxsel">${t('g.hx')}</label><select id="hxsel" class="hxsel" data-hxs="1">` + (['air', 'plate', 'shell', 'dry'] as const).map(h => `<option value="${h}"${st.inp.hx === h ? ' selected' : ''}>${t('hx.' + h)}</option>`).join('') + '</select></div>';
   if (st.inp.hx !== 'dry') s += `<div class="sysbox"><label class="sysh" for="kindsel">${t('g.kind')}</label><select id="kindsel" class="hxsel" data-kinds="1">` + KINDS.filter(k => k !== 'casc' || st.inp.hx === 'plate').map(k => `<option value="${k}"${st.inp.kind === k ? ' selected' : ''}>${t('kind.' + k)}</option>`).join('') + '</select></div>';
-  for (const g of GROUPS) {
-    if (g.hx && !g.hx.includes(st.inp.hx)) continue;
-    if (g.when && !g.when(st.inp)) continue;
+  for (const g of groupsOf(st.inp)) {
     const gl = lab(g.g);
     s += `<details class="grp" data-g="${g.g}"${st.open[g.g] ? ' open' : ''}><summary><span>${gl}</span></summary><div class="grp-in">`;
     for (const it of g.items) {
@@ -642,7 +649,8 @@ async function spawn(): Promise<Worker> {
   if (!SCRIPT_SRC || typeof Worker === 'undefined') throw new Error('no worker');
   const wasm = await wasmBytes();
   return new Promise<Worker>((res, rej) => {
-    const w = new Worker(URL.createObjectURL(new Blob([SCRIPT_SRC], { type: 'text/javascript' })));
+    const src = URL.createObjectURL(new Blob([SCRIPT_SRC], { type: 'text/javascript' })), w = new Worker(src);
+    window.setTimeout(() => URL.revokeObjectURL(src), 60000);
     w.onmessage = e => {
       const d = e.data;
       if (d.kind === 'ready') { w.onerror = () => restartWorker('err.worker'); res(w); }
@@ -750,7 +758,9 @@ function restartWorker(key: string): void {
   try { worker?.terminate(); } catch { /* gone */ }
   worker = null;
   fail(() => t(key));
-  spawn().then(w => { worker = w; }, () => { mainThread = true; void wasmBytes().then(b => initCP(b)); });
+  // inputs changed while the new worker was starting: their calculation is still waiting
+  const again = () => { if (busy) calc(); };
+  spawn().then(w => { worker = w; again(); }, async () => { mainThread = true; await initCP(await wasmBytes()); again(); });
 }
 function status(kind: 'ok' | 'busy' | 'err' | 'warn', html: string, list?: string[]): void {
   const el = document.getElementById('status'); if (!el) return;
@@ -1141,9 +1151,11 @@ function switchKind(k: UKind): void {
   if (!tabsOf(i).includes(st.tab)) st.tab = 'scheme';
   if (!TGTS[k].includes(i.tgt)) i.tgt = TGTS[k][0];
 }
-/** the field of a numeric input */
+/** the groups of parameters on the screen for these inputs */
+const groupsOf = (i: Inputs) => GROUPS.filter(g => (!g.hx || g.hx.includes(i.hx)) && (!g.when || g.when(i)));
+/** the field of a numeric input as it is on the screen: the same quantity can have other limits in another exchanger */
 function fieldOf(k: string): Field | undefined {
-  for (const g of GROUPS) for (const it of g.items) if (typeof it === 'object' && 'min' in it && it.k === k) return it;
+  for (const g of groupsOf(st.inp)) for (const it of g.items) if (typeof it === 'object' && 'min' in it && it.k === k && (!it.when || it.when(st.inp))) return it;
   return undefined;
 }
 function bind(): void {

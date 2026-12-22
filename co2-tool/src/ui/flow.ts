@@ -1,10 +1,11 @@
 // Exergy flow diagram (Grassmann type): the compressor power enters on the left, every component takes its
 // destruction out of the band, and the products (exergy of the cold and of the heated water) leave on the right.
-import type { Result } from '../core/cycle';
+import type { Result, EdKey } from '../core/cycle';
 import { t, num } from './i18n';
 import { esc } from './plot';
 
-const SHORT: Record<string, string> = { CM2: 's.cm2', IC: 's.ic', DL: 's.dl', SL: 's.sl', CM: 's.cm', GC1: 's.gc1', GC2: 's.gc2', GC3: 's.gc3', GC4: 's.gc4', AC: 's.ac', SC: 's.sc', IHX3: 's.ihx3', EEV2: 's.eev2', EPR: 's.epr', SL2: 's.sl2', SL3: 's.sl3', CM4: 's.cm4', CM5: 's.cm5', LMIX: 's.lmix', IHX: 's.ihx', HPV: 's.hpv', FGV: 's.fgv', MIX: 's.mixs', EEV: 's.eev', CMP: 's.par', DMIX: 's.dmix', IHX2: 's.ihx2', EEVMT: 's.eevmts', PU1: 's.pu1', PU2: 's.pu2', PU3: 's.pu3', PU4: 's.pu4', CR1: 's.cr1', CR2: 's.cr2', CR3: 's.cr3', CR4: 's.cr4', INJ: 's.inj' };
+/** short names of the losses; every loss of the core must have one (the type checks it) */
+const SHORT: Record<EdKey, string> = { MSC: 's.msc', EEVSC: 's.eevsc', SCMIX: 's.mixs', CM2: 's.cm2', IC: 's.ic', DL: 's.dl', SL: 's.sl', CM: 's.cm', GC1: 's.gc1', GC2: 's.gc2', GC3: 's.gc3', GC4: 's.gc4', AC: 's.ac', SC: 's.sc', IHX3: 's.ihx3', EEV2: 's.eev2', EPR: 's.epr', SL2: 's.sl2', SL3: 's.sl3', CM4: 's.cm4', CM5: 's.cm5', LMIX: 's.lmix', IHX: 's.ihx', HPV: 's.hpv', FGV: 's.fgv', MIX: 's.mixs', EEV: 's.eev', CMP: 's.par', DMIX: 's.dmix', IHX2: 's.ihx2', EEVMT: 's.eevmts', PU1: 's.pu1', PU2: 's.pu2', PU3: 's.pu3', PU4: 's.pu4', CR1: 's.cr1', CR2: 's.cr2', CR3: 's.cr3', CR4: 's.cr4', INJ: 's.inj' };
 
 // text widths of the plot (IBM Plex Sans, estimated with room to spare): name 12 px semi-bold, numbers 11 px
 const wName = (x: string) => x.length * 7.6, wTick = (x: string) => x.length * 6.7;

@@ -800,6 +800,7 @@ function waterIso(p: number): Isobar {
     A.update(PAIR.PT, p, t + TK);
     H.push(A.hmass()); T.push(t + TK); S.push(A.smass()); D.push(A.rhomass()); G.push(1 / A.cpmass());
   }
+  (A as { delete?: () => void }).delete?.();
   const f = (a: number[]) => Float64Array.from(a);
   return new Isobar(p, f(H), f(T), f(S), f(D), f(G), null);
 }

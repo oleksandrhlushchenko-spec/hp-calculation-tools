@@ -137,14 +137,13 @@ export function pages(d: ReportData): string[] {
   }
   // the warnings, wrapped to the page width
   if (d.notes?.length) {
-    const wrap = (s: string, n = 118) => { const out: string[] = []; let cur = ''; for (const w of s.split(' ')) { if ((cur + ' ' + w).trim().length > n && cur) { out.push(cur); cur = w; } else cur = (cur + ' ' + w).trim(); } if (cur) out.push(cur); return out; };
     // below the tables of the last inputs / results page when they fit there, otherwise on a page of their own
-    const need = d.notes.reduce((h, n) => h + wrap(n).length * 15 + 5, 0) + 24;
+    const need = d.notes.reduce((h, n) => h + wrap(n, 118).length * 15 + 5, 0) + 24;
     let pg: string, y: number;
     if (lastY + 30 + need < PH - 60) { pg = body.pop()! + head(lastY + 30, L('Зауваження', 'Notes')); y = lastY + 54; }
     else { pg = head(80, L('Зауваження', 'Notes')); y = 104; }
     for (const n of d.notes) {
-      const ls = wrap(n);
+      const ls = wrap(n, 118);
       if (y + ls.length * 15 > PH - 60) { body.push(pg); pg = head(80, cont(L('Зауваження', 'Notes'), 1)); y = 104; }
       ls.forEach((l, k) => { pg += txt(MX + (k ? 12 : 0), y, (k ? '' : '• ') + l, 'rw'); y += 15; }); y += 5;
     }

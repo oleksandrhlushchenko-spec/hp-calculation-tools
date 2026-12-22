@@ -3,7 +3,7 @@
 // efficiencies, application limits with the operating points).
 import { AUTO_DEFAULT, type AutoVar, type AutoSet } from '../core/autopick';
 import { CMP_SRC, CMP_HAS, CMP_SRC_TEXT, CMP_SRC_NOTE, MAX_TYPES, STAGES, models, model, evalStage, type CmpType, type StageKey, type StageRes, type CmpModel } from '../core/comp';
-import { hasMT2, type Inputs, type Result } from '../core/cycle';
+import { hasMT2, isTwo, isPar, type Inputs, type Result } from '../core/cycle';
 import { t, num, getLang } from './i18n';
 import { info, infoRow } from './info';
 import { esc } from './plot';
@@ -15,7 +15,6 @@ const srcDesc = (s: string) => {
   const d = x.desc[getLang() === 'uk' ? 0 : 1];
   return d || t('srcd.n').replace('{n}', String(x.n));
 };
-const isTwo = (i: Inputs) => i.sys === 's2' || i.sys === 's2p', isPar = (i: Inputs) => i.sys === 's1p' || i.sys === 's2p';
 /** the compressor stages of the chosen system */
 export function stagesOf(i: Inputs): StageKey[] {
   return STAGES.filter(k => k === 'CM' || (k === 'HP' && isTwo(i)) || (k === 'PAR' && isPar(i)) || (k === 'LT2' && i.lt2Mode === 'on') || (k === 'MT2' && hasMT2(i)));

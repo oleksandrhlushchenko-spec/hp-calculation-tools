@@ -14,6 +14,7 @@
 // - enlargement factor and hydraulic diameter: Martin (1996), Φ from the sinusoidal corrugation;
 // - port pressure loss: 1.4 velocity heads, Shah & Focke (1988) as in the VDI Heat Atlas.
 import { getFluid, type Fluid, type FState, type Sat, type FluidSpec } from './fluid';
+import { flowRoot, errCode, errText, FAIL, type Trial } from './flow';
 import { rhoCharge } from './refside';
 import type { Kind, Target } from './coil';
 import { fBoilMix, hCondMix } from './glide';
@@ -259,17 +260,34 @@ function march(c: Ctx, mA: number, hIn: number, pIn: number, tB0: number, keep: 
     const dT0 = st.T - TB;
     pinch = Math.min(pinch, Math.abs(dT0));
     // predictor: heat at the start temperatures, then the end states
-    const dQ0 = U * dA * dT0;
+    let dQ0 = U * dA * dT0, cap = Infinity;
+    // side A choked to a vanishing pressure: no properties, the flow is far too large
+    if (!Number.isFinite(dQ0)) throw new Error('err.dp');
     const sgnB = counter ? -1 : 1;
-    const h1 = h - dQ0 / mA;
     const dpf = sa.f * dz / a.Dh * GA * GA / (2 * sa.rho);
     const p1 = Math.max(1e3, p - dpf);
-    const st1 = F.ph(p1, h1);
+    let st1: FState;
+    try { st1 = F.ph(p1, h - dQ0 / mA); } catch (e) {
+      // a small flow on a large area: the step runs past every state of the fluid. Side A can at most reach TB here
+      const hB1 = F.hPT(p1, TB), dQ1 = mA * (h - hB1);
+      if (!(dQ1 * dT0 > 0 && Math.abs(dQ1) < Math.abs(dQ0))) throw e;
+      dQ0 = dQ1; cap = Math.abs(dQ1); st1 = F.ph(p1, hB1);
+    }
     const TB1 = TB + sgnB * dQ0 / (c.mB * b.cp);
     const dT1 = st1.T - TB1;
     let dQ: number;
     if (dT1 * dT0 <= 0) dQ = dQ0 * dT0 / (dT0 - dT1 || 1e-12); // the temperatures would cross: stop at equality
-    else dQ = U * dA * (dT0 + dT1) / 2;
+    else { dQ = U * dA * (dT0 + dT1) / 2; if (Math.abs(dQ) > cap) dQ = dQ0; }
+    if (dT1 * dT0 <= 0) {
+      // the crossing is found on a straight line between the ends; where side A changes phase inside the step its
+      // temperature is not straight, and the end can land beyond TB: less heat, until the end no longer crosses
+      const gap = (d: number) => (F.ph(p1, h - d / mA).T - (TB + sgnB * d / (c.mB * b.cp))) * Math.sign(dT0);
+      if (gap(dQ) < -1e-3) {
+        let lo = 0, hi = dQ;
+        for (let k = 0; k < 30; k++) { const d = (lo + hi) / 2, x = gap(d); if (x < 0) hi = d; else { lo = d; if (x < 1e-3) break; } }
+        dQ = lo;
+      }
+    }
     q = Math.abs(dQ) / dA;
     // corrector: the end state with the averaged heat; friction at the mean of both ends
     const hN = h - dQ / mA;
@@ -284,6 +302,8 @@ function march(c: Ctx, mA: number, hIn: number, pIn: number, tB0: number, keep: 
     const dpAcc = GA * GA * (1 / rhoN - 1 / rho0);
     const pE = Math.max(1e3, pN - dpAcc);
     const stE = Math.abs(dpAcc) > 1 ? F.ph(pE, hN) : stN;
+    // a liquid that flashes on its pressure drop: the drop is too large for this flow
+    if (c.inp.kind === 'liq' && stE.ph === 'tp') throw new Error('err.dp');
     // side B friction
     dpB += hb.f * dz / a.Dh * GB * GB / (2 * b.rho);
     // hold-up of side A in this segment
@@ -326,6 +346,8 @@ function solveAtFlow(c: Ctx, mA: number, hIn: number, pFix: { pIn?: number; pOut
   let r!: March, tB0 = c.TBin;
   for (let it = 0; it < 12; it++) {
     pIn = pFix.pIn ?? pFix.pOut! + dp;
+    // an evaporator inlet pressure near the critical one: the pressure drop is out of any range
+    if (pFix.pIn === undefined && pIn > 0.98 * c.F.pc) throw new Error('err.dp');
     if (!counter) {
       r = march(c, mA, hIn, pIn, c.TBin, keep); nM++; tB0 = c.TBin;
       if (r.TBend < c.TBmin - 0.01 || r.TBend > c.TBmax + 0.01) throw new Error(secLimitErr(c, r.TBend, c.TBmin, c.TBmax));
@@ -338,7 +360,7 @@ function solveAtFlow(c: Ctx, mA: number, hIn: number, pFix: { pIn?: number; pOut
       const lo = Math.max(Math.min(TAin, c.TBin) + 1e-4, c.TBmin), hi = Math.min(Math.max(TAin, c.TBin) - 1e-4, c.TBmax);
       const clamp = (t: number) => Math.min(hi, Math.max(lo, t));
       type R = ReturnType<typeof res>;
-      let best: R | undefined;
+      let best: R | undefined, jump = false;
       // from the last solution: secant steps
       if (guess) {
         let r1 = res(clamp(guess.tB0)), r2 = res(clamp(guess.tB0 + (r1.f > 0 ? -0.05 : 0.05)));
@@ -365,12 +387,17 @@ function solveAtFlow(c: Ctx, mA: number, hIn: number, pFix: { pIn?: number; pOut
             if (Math.abs(rr.f) < Math.abs(best.f)) best = rr;
             if (rr.f * a2.f < 0) { a1 = a2; side = 0; } else { if (side === -1) a1 = { ...a1, f: a1.f / 2 }; side = -1; }
             a2 = rr;
-            if (Math.abs(a2.t - a1.t) < 1e-7) break;
+            if (Math.abs(a2.t - a1.t) < 1e-7) { jump = true; break; }
           }
         }
       }
       // no solution with side B liquid all along: at this load it would freeze (or boil)
-      if (!best || Math.abs(best.f) > 0.01) throw new Error(secLimitErr(c, best ? best.t : lo, lo, hi));
+      // (a jump of the residual where a phase boundary passes from one segment to the next leaves no exact root:
+      // the side of the jump closer to zero is the solution while its misfit is below 1 % of side B's own change)
+      if (!best || Math.abs(best.f) > Math.max(0.01, jump ? 0.01 * Math.abs(best.t - c.TBin) : 0)) {
+        if (best && best.m.dp > 0.5 * pIn) throw new Error('err.dp');
+        throw new Error(secLimitErr(c, best ? best.t : lo, lo, hi));
+      }
       tB0 = best.t;
       r = keep ? march(c, mA, hIn, pIn, tB0, true) : best.m;
       if (keep) nM++;
@@ -395,6 +422,12 @@ export function solvePlate(inp: PlateInput): PlateResult {
     if (F.mix.est) warn.push('w.bipest');
     const tLow = Math.min(inp.te ?? 99, inp.tc ?? 99) + K;
     if (F.mix.f.some(f => f.spec.name === 'CarbonDioxide') && tLow < 225) return empty('err.mixlow');
+  }
+  const range = inp.kind === 'liq' ? F.liqRange() : null;
+  if (range) {
+    const { lo, hi, text } = range;
+    if (inp.tIn! < lo || inp.tIn! > hi) return empty('err.liqT:' + text);
+    if (inp.target.by === 'tout' && (inp.target.v < lo || inp.target.v > hi)) return empty('err.liqOut:' + text);
   }
   try {
     const pB = inp.sec.p ?? 3e5;
@@ -489,47 +522,20 @@ export function solvePlate(inp: PlateInput): PlateResult {
       m = inp.m!;
     } else {
       const sign = inp.kind === 'evap' || (inp.kind === 'liq' && inp.tIn! < inp.sec.tIn) ? 1 : -1;
-      // f falls with the flow; a flow that cannot be solved (side B would freeze, pressure runs out) counts as too
-      // much flow
-      const FAIL = -1e9;
       let lastErr = '';
-      const resid = (mm: number): { s: ReturnType<typeof run> | null; f: number } => {
+      const trial = (mm: number): Trial<ReturnType<typeof run>> => {
         try { const s = run(mm); return { s, f: sign * (s.r.hOut - hTarget(s.r.pOut)) }; }
-        catch (e) { lastErr = String((e as Error)?.message ?? e); guess = undefined; return { s: null, f: FAIL }; }
+        catch (e) { lastErr = errText(e); guess = undefined; return { s: null, f: FAIL }; }
       };
-      const errOf = () => (lastErr.startsWith('err.') ? lastErr : 'err.calc:' + lastErr);
       const TA = inp.kind === 'evap' ? inp.te! : inp.kind === 'cond' ? inp.tc! : inp.tIn!;
       const qGuess = 0.7 * mB * b0.cp * Math.abs(inp.sec.tIn - TA);
       let dh = Math.abs(hTarget(pFix.pIn ?? pFix.pOut!) - hIn);
       if (!(dh > 1)) dh = 1e5;
-      let m1 = inp.m && inp.m > 0 ? inp.m : qGuess / dh;
-      let r1 = resid(m1);
-      let m2 = r1.f > 0 ? m1 * 2 : m1 / 2;
-      let r2 = resid(m2);
-      for (let k = 0; k < 40 && r1.f * r2.f > 0; k++) {
-        if (r2.f !== FAIL && (r1.f === FAIL || Math.abs(r2.f) < Math.abs(r1.f))) { m1 = m2; r1 = r2; }
-        m2 = r1.f > 0 ? m1 * 2 : m1 / 2;
-        r2 = resid(m2);
-      }
-      if (r1.f * r2.f > 0) return empty(r1.f === FAIL && r2.f === FAIL ? errOf() : 'err.target');
-      let side = 0;
-      let best = r1.f !== FAIL && (r2.f === FAIL || Math.abs(r1.f) < Math.abs(r2.f)) ? { m: m1, r: r1 } : { m: m2, r: r2 };
-      for (let k = 0; k < 60; k++) {
-        const lm1 = Math.log(m1), lm2 = Math.log(m2);
-        let lm = lm2 - r2.f * (lm2 - lm1) / (r2.f - r1.f);
-        // an end that failed has no slope: bisect; also when the secant lands next to an end
-        const lo = Math.min(lm1, lm2), w = Math.abs(lm2 - lm1);
-        if (r1.f === FAIL || r2.f === FAIL || !(lm > lo + 0.02 * w && lm < lo + 0.98 * w)) { lm = (lm1 + lm2) / 2; side = 0; }
-        const mm = Math.exp(lm);
-        const rr = resid(mm);
-        if (rr.f !== FAIL && (best.r.f === FAIL || Math.abs(rr.f) < Math.abs(best.r.f))) best = { m: mm, r: rr };
-        if ((rr.f !== FAIL && Math.abs(rr.f) < 20) || w < 1e-7) break;
-        if (rr.f * r2.f < 0) { m1 = m2; r1 = r2; side = 0; } else { if (side === -1 && r1.f !== FAIL) r1 = { ...r1, f: r1.f / 2 }; side = -1; }
-        m2 = mm; r2 = rr;
-      }
-      if (best.r.f === FAIL || !best.r.s) return empty(errOf());
+      const best = flowRoot(trial, inp.m && inp.m > 0 ? inp.m : qGuess / dh);
+      if ('none' in best) return empty(best.failed ? errCode(lastErr) : 'err.target');
+      if (best.r.f === FAIL || !best.r.s) return empty(errCode(lastErr));
       // the target lies beyond flows that cannot be solved, or was not reached
-      if (Math.abs(best.r.f) > Math.max(300, 0.003 * dh)) return empty(best.r.f > 0 && lastErr ? errOf() : 'err.target');
+      if (Math.abs(best.r.f) > Math.max(300, 0.003 * dh)) return empty(best.r.f > 0 && lastErr ? errCode(lastErr) : 'err.target');
       m = best.m;
       guess = { tB0: best.r.s.tB0, dp: best.r.s.r.dp };
     }
@@ -539,6 +545,9 @@ export function solvePlate(inp: PlateInput): PlateResult {
     const sh = stOut.sat && stOut.ph === 'v' ? stOut.T - stOut.sat.Tv : NaN;
     const sc = stOut.sat && stOut.ph === 'l' ? stOut.sat.Tl - stOut.T : NaN;
     const TBout = inp.arrangement === 'counter' ? fin.tB0 : r.TBend;
+    // the pressure drop lifts the inlet saturation t above the source: the refrigerant would heat side B
+    if (inp.kind === 'evap' && stIn.sat && stIn.sat.Tl > TBin) return empty('err.dp');
+    if (range && stOut.T - K > range.hi) return empty('err.liqOut:' + range.text);
     // mean temperature difference: Q / UA with the area-mean U
     const U = r.pts.reduce((s, p) => s + p.U, 0) / r.pts.length;
     const UA = U * a.A;
@@ -568,7 +577,6 @@ export function solvePlate(inp: PlateInput): PlateResult {
       U, UA, lmtd, pinch: r.pinch, areaTP: r.areaTP / a.A, profile: r.pts,
     };
   } catch (e) {
-    const msg = String((e as Error)?.message ?? e);
-    return empty(msg.startsWith('err.') ? msg : 'err.calc:' + msg);
+    return empty(errCode(errText(e)));
   }
 }

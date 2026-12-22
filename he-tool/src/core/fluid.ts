@@ -87,6 +87,12 @@ export class Fluid {
     }
     return (this._tf = tf);
   }
+  /** working range of a liquid of the INCOMP tables, °C, or null for any other fluid */
+  liqRange(): { lo: number; hi: number; text: string } | null {
+    if (!this.incomp) return null;
+    const lo = this.tFreeze() - 273.15, hi = this.A.Tmax() - 273.15;
+    return { lo, hi, text: lo.toFixed(1) + ' … ' + hi.toFixed(1) };
+  }
   dispose() { try { this.A.delete?.(); } catch { /* ignore */ } }
 
   /** saturation at p (subcritical only), cached by pressure rounded to 1 Pa */
@@ -321,6 +327,14 @@ export class Fluid {
     const A = this.A;
     if (this.incomp) {
       // INCOMP: invert h(T) at p by the secant method on the specific heat
+      const Tm = A.Tmax();
+      A.update(PAIR.PT, p, Tm);
+      if (h > A.hmass()) {
+        // above the table: properties at its end, the temperature extrapolated. Only for the iterations on the way;
+        // the solvers refuse a result up there (liqRange)
+        const cpm = A.cpmass();
+        return { p, h, T: Tm + (h - A.hmass()) / cpm, x: NaN, ph: 'inc', rho: A.rhomass(), mu: A.viscosity(), k: A.conductivity(), cp: cpm };
+      }
       let T = this.lastT ?? 300;
       for (let k = 0; k < 30; k++) {
         A.update(PAIR.PT, p, T);

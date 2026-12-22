@@ -1,5 +1,5 @@
 // "Winter" tab: check of the selected compressor sets and the gas lines at a winter operating point set by hand.
-import { solve, type Inputs, type Result } from '../core/cycle';
+import { solve, isTwo, type Inputs, type Result } from '../core/cycle';
 import { winOp, toGc, winPlo, winT3, winInputs, WIN_PAR_MIN, type WinRes, type WinOp, type WinFlag } from '../core/winter';
 import type { StageKey } from '../core/comp';
 import { winPipes, type PipeState, type WinPipe } from './pipes';
@@ -9,7 +9,6 @@ import { info } from './info';
 import { esc } from './plot';
 import type { Cell } from './export';
 
-const isTwo = (i: Inputs) => i.sys === 's2' || i.sys === 's2p';
 /** the winter settings shown in the tab: key, label, unit, range, step */
 export const WIN_FIELDS = (i: Inputs): [keyof Inputs, string, string, number, number, number][] => [
   ...(isTwo(i) && !i.noMT ? [['wMT', 'w.mt', '%', 5, 100, 5]] as [keyof Inputs, string, string, number, number, number][] : []),

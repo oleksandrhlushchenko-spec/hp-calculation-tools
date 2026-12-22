@@ -13,6 +13,7 @@
 // A segment in which the fluid crosses a phase boundary is split at the boundary.
 import { areas, geomErrors, type CoilGeom, type CoilAreas } from './geom';
 import { jf, schmidtPhi, finEff, surfEff, airDp } from './airside';
+import { flowRoot, errCode, errText, FAIL, type Trial } from './flow';
 import { fBoilMix, hCondMix } from './glide';
 import { getFluid, molarMass, type Fluid, type FState, type FluidSpec } from './fluid';
 import { hSingle, hEvap, hCond, hSuper, dpdzTP, dpdzSP, momFlux, rhoCharge, type EvapCorr, type CondCorr, type NbFloor } from './refside';
@@ -268,9 +269,6 @@ export function circuitOrder(g: CoilGeom, arr: 'counter' | 'parallel', weave = 0
   return out;
 }
 
-/** tube order of one circuit for the inputs: with a k → 1 merge the circuit is a group of k inlet circuits; branch
- *  j follows the order of an inlet circuit in its own sub-band (positions j·b0 …), the k branches are listed step by
- *  step (k tubes per step) for n1 steps, then the merged path takes the remaining tubes in the group order */
 /** the idle (glycol) positions of one circuit band, key row·10000 + position: spread over the rows as evenly as the
  *  count allows, in each row at even spacing, shifted by half a spacing on every other row (staggered) */
 export function idleSet(g: CoilGeom, idle?: number): Set<number> {
@@ -286,6 +284,9 @@ export function idleSet(g: CoilGeom, idle?: number): Set<number> {
   return out;
 }
 
+/** tube order of one circuit for the inputs: with a k → 1 merge the circuit is a group of k inlet circuits; branch
+ *  j follows the order of an inlet circuit in its own sub-band (positions j·b0 …), the k branches are listed step by
+ *  step (k tubes per step) for n1 steps, then the merged path takes the remaining tubes in the group order */
 export function orderOf(g: CoilGeom, inp: Pick<CoilInput, 'arrangement' | 'weave' | 'merge' | 'revOrder' | 'idle'>): [number, number][] {
   const o = orderAll(g, inp);
   if (!(inp.idle && inp.idle > 0)) return o;
@@ -539,8 +540,9 @@ export function solveCoil(inp: CoilInput): CoilResult {
     if (F.mix.f.some(f => f.spec.name === 'CarbonDioxide') && tLow < 225) return empty('err.mixlow');
   }
   if (F.incomp && inp.kind === 'liq') {
-    const lo = F.tFreeze() - 273.15, hi = F.A.Tmax() - 273.15;
-    if (inp.tIn! < lo || inp.tIn! > hi) return empty('err.liqT:' + lo.toFixed(1) + ' … ' + hi.toFixed(1));
+    const { lo, hi, text } = F.liqRange()!;
+    if (inp.tIn! < lo || inp.tIn! > hi) return empty('err.liqT:' + text);
+    if (inp.target.by === 'tout' && (inp.target.v < lo || inp.target.v > hi)) return empty('err.liqOut:' + text);
     if (inp.air.t < lo) warn.push('w.liqFreeze:' + lo.toFixed(1));
   }
   if (inp.kind === 'liq' && inp.fluid.name === 'Water' && inp.air.t < 0.5) warn.push('w.liqFreeze:0');
@@ -657,61 +659,35 @@ export function solveCoil(inp: CoilInput): CoilResult {
       sol = run(m);
       if (!sol.conv) return empty('err.conv');
     } else {
-      // outlet enthalpy falls (evaporator) or rises (condenser, cooler) monotonically with the flow: bracket
-      // the flow in log scale, then regula falsi (Illinois)
+      // outlet enthalpy falls (evaporator) or rises (condenser, cooler) monotonically with the flow
       const sign = inp.kind === 'evap' || (inp.kind === 'liq' && inp.tIn! < inp.air.t) ? 1 : -1;
-      // f falls with the flow; a flow that cannot be solved (pressure runs out, flash fails) counts as too much flow
-      const FAIL = -1e9;
       let lastErr = '';
-      const resid = (mm: number): { r: Solve1 | null; f: number } => {
-        try { const r = run(mm); if (!r.conv) { lastErr = 'err.conv'; return { r, f: FAIL }; } return { r, f: sign * (r.po.hOut - hTarget(r.po.pOut)) }; }
-        catch (e) { lastErr = String((e as Error)?.message ?? e); warm = undefined; return { r: null, f: FAIL }; }
+      const trial = (mm: number): Trial<Solve1> => {
+        try { const s = run(mm); if (!s.conv) { lastErr = 'err.conv'; return { s, f: FAIL }; } return { s, f: sign * (s.po.hOut - hTarget(s.po.pOut)) }; }
+        catch (e) { lastErr = errText(e); warm = undefined; return { s: null, f: FAIL }; }
       };
       const tA = inp.air.t, Ca = mDry * AIR.cpOf(wIn);
       const tR = inp.kind === 'evap' ? inp.te! : inp.kind === 'cond' ? inp.tc! : inp.tIn!;
       const qGuess = 0.6 * Ca * Math.abs(tA - tR);
       let dhGuess = Math.abs(hTarget(pFix.pIn ?? pFix.pOut!) - hIn);
       if (!(dhGuess > 1)) dhGuess = 1e5;
-      let m1 = inp.m && inp.m > 0 ? inp.m : qGuess / dhGuess;
-      let r1 = resid(m1);
-      let m2 = r1.f > 0 ? m1 * 2 : m1 / 2;
-      let r2 = resid(m2);
-      for (let k = 0; k < 40 && r1.f * r2.f > 0; k++) {
-        if (r2.f !== FAIL && (r1.f === FAIL || Math.abs(r2.f) < Math.abs(r1.f))) { m1 = m2; r1 = r2; }
-        m2 = r1.f > 0 ? m1 * 2 : m1 / 2;
-        r2 = resid(m2);
-      }
-      if (r1.f * r2.f > 0) return empty(r1.f === FAIL && r2.f === FAIL ? (lastErr.startsWith('err.') ? lastErr : 'err.calc:' + lastErr) : 'err.target');
-      let side = 0;
-      let best = r1.f !== FAIL && (r2.f === FAIL || Math.abs(r1.f) < Math.abs(r2.f)) ? { m: m1, r: r1 } : { m: m2, r: r2 };
-      for (let k = 0; k < 60; k++) {
-        const lm1 = Math.log(m1), lm2 = Math.log(m2);
-        let lm = lm2 - r2.f * (lm2 - lm1) / (r2.f - r1.f);
-        // an end that failed has no slope: bisect; also when the secant lands next to an end
-        const lo = Math.min(lm1, lm2), w = Math.abs(lm2 - lm1);
-        if (r1.f === FAIL || r2.f === FAIL || !(lm > lo + 0.02 * w && lm < lo + 0.98 * w)) { lm = (lm1 + lm2) / 2; side = 0; }
-        const mm = Math.exp(lm);
-        const rr = resid(mm);
-        if (rr.f !== FAIL && (best.r.f === FAIL || Math.abs(rr.f) < Math.abs(best.r.f))) best = { m: mm, r: rr };
-        if ((rr.f !== FAIL && Math.abs(rr.f) < 20) || w < 1e-7) break;
-        if (rr.f * r2.f < 0) { m1 = m2; r1 = r2; side = 0; } else { if (side === -1 && r1.f !== FAIL) r1 = { ...r1, f: r1.f / 2 }; side = -1; }
-        m2 = mm; r2 = rr;
-      }
-      if (best.r.f === FAIL || !best.r.r) return empty(lastErr.startsWith('err.') ? lastErr : 'err.calc:' + lastErr);
+      const best = flowRoot(trial, inp.m && inp.m > 0 ? inp.m : qGuess / dhGuess);
+      if ('none' in best) return empty(best.failed ? errCode(lastErr) : 'err.target');
+      if (best.r.f === FAIL || !best.r.s) return empty(errCode(lastErr));
       // the target lies beyond flows that cannot be solved, or was not reached
       const tolH = Math.max(300, 0.003 * dhGuess);
       tgtMiss = (r: Solve1) => Math.abs(sign * (r.po.hOut - hTarget(r.po.pOut))) > tolH;
-      if (Math.abs(best.r.f) > tolH) return empty((best.r.f > 0 || lastErr === 'err.conv') && lastErr ? (lastErr.startsWith('err.') ? lastErr : 'err.calc:' + lastErr) : 'err.target');
+      if (Math.abs(best.r.f) > tolH) return empty((best.r.f > 0 || lastErr === 'err.conv') && lastErr ? errCode(lastErr) : 'err.target');
       fOf = (r: Solve1) => sign * (r.po.hOut - hTarget(r.po.pOut));
-      if (r1.f !== FAIL && r2.f !== FAIL && m1 !== m2) slope = (r2.f - r1.f) / (Math.log(m2) - Math.log(m1));
+      const { a: e1, b: e2 } = best;
+      if (e1.r.f !== FAIL && e2.r.f !== FAIL && e1.m !== e2.m) slope = (e2.r.f - e1.r.f) / (Math.log(e2.m) - Math.log(e1.m));
       try {
-        const pO = best.r.r!.po.pOut;
+        const pO = best.r.s.po.pOut;
         if (inp.target.by === 'x') { const s = F.sat(pO); tolF = 1e-3 * (s.hv - s.hl); }
         else { const h0 = hTarget(pO), T0 = F.ph(pO, h0).T; tolF = Math.abs(h0 - F.hPT(pO, T0 + (inp.target.by === 'sh' ? 0.5 : -0.5))) * 0.06; }
       } catch { tolF = NaN; }
       if (!(tolF > 20)) tolF = 20;
-      m = best.m; sol = best.r.r!;
-      // the air properties for the air-side coefficient at the mean air temperature, then a final solution
+      m = best.m; sol = best.r.s;
     }
     // final pass with the profile kept
     c.tsFrost = Infinity; c.nb.hit = false;
@@ -735,6 +711,7 @@ export function solveCoil(inp: CoilInput): CoilResult {
     const po = sol.po;
     const out = mixOut(c, sol);
     const stIn = F.ph(sol.pIn, hIn), stOut = F.ph(po.pOut, po.hOut);
+    if (inp.kind === 'liq' && F.incomp && stOut.T > F.A.Tmax()) return empty('err.liqOut:' + F.liqRange()!.text);
     const Q = po.Q * g.Nc;
     const cond = mDry * Math.max(0, wIn - out.w);
     const Qlat = cond * HFG + po.qFus * g.Nc;
@@ -752,7 +729,9 @@ export function solveCoil(inp: CoilInput): CoilResult {
     const sh = sOut && stOut.ph === 'v' ? stOut.T - sOut.Tv : NaN;
     const sc = sOut && stOut.ph === 'l' ? sOut.Tl - stOut.T : NaN;
     const hiMean = po.hiSum / po.hiN;
-    const UA = 1 / (1 / (eta0 * c.ho * a.Ao) + 1 / (hiMean * a.Ai) + Math.log(g.Do / a.Di) / (2 * Math.PI * g.kTube * g.L * a.tubes));
+    // tubes left without refrigerant (glycol defrost) do not take part: the conductance of the active ones
+    const active = 1 - c.idleRow.reduce((s, x) => s + x, 0) / a.tubesPerCircuit;
+    const UA = active / (1 / (eta0 * c.ho * a.Ao) + 1 / (hiMean * a.Ai) + Math.log(g.Do / a.Di) / (2 * Math.PI * g.kTube * g.L * a.tubes));
     // an evaporator whose inlet pressure had to rise above the air temperature to push the flow through: no
     // evaporator any more (the refrigerant heats the air at the inlet)
     if (inp.kind === 'evap' && sIn && sIn.Tl - K > inp.air.t) return empty('err.dp');
