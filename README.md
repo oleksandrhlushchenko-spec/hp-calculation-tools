@@ -12,6 +12,10 @@ Three open calculators for refrigeration and heat-pump engineering built on [Coo
 
 Each page can also be downloaded from the site and opened offline (File → Save page as…).
 
+Also here: [LBM GPU](lbm-gpu/), Python scripts that compute air flow in plenums and ducts on an NVIDIA graphics card.
+
+Також тут: [LBM GPU](lbm-gpu/), скрипти Python для розрахунку течії повітря в пленумах і повітроводах на відеокарті NVIDIA.
+
 ## Build
 
 Node.js 20 or newer:
