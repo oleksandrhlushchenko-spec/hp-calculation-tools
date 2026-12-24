@@ -11,7 +11,7 @@ The code in this repository is under the MIT licence (see LICENSE). The pages al
 
 Build tools only (not part of the pages): esbuild (MIT), TypeScript (Apache-2.0); Electron (MIT) and electron-builder (MIT) for the optional Windows build of the CO₂ tool.
 
-Reference data used only in tests: published example results of python-hvac (T. Christiaens, MIT) and examples from NIST publications (public domain). Correlation coefficients were checked against NIST EVAP-COND, ht (C. Bell, MIT) and LaboThapPy (Apache-2.0); no code of these programs is included. No code of ACHP is used.
+Reference data used only in tests: published example results of python-hvac (T. Christiaens, MIT) and examples from NIST publications (public domain). Correlation coefficients were checked against NIST EVAP-COND, ht (C. Bell, MIT) and LaboThapPy (Apache-2.0); no code of these programs is included. The loss coefficients of the duct tool were checked against fluids (C. Bell, MIT); no code of it is included. No code of ACHP is used.
 
 ## CoolProp licence
 
