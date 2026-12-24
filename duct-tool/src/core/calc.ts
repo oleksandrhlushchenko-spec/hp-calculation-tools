@@ -176,10 +176,11 @@ export function solve(s: Sys, nodes: Node[]): Result {
   for (const r of T.ch(0)) for (let i = m.ix.get(r.id)!; ;) { main.add(i); if (!m.kids[i].length) break; i = m.kids[i].reduce((a, k) => (q[k] > q[a] ? k : a)); }
   const put = (i: number, d: Dims) => { for (const k of runs.get(i)!) m.setDims(k, d); };
   for (const i of heads) {
-    const n = m.list[i], end = !m.kids[runs.get(i)!.slice(-1)[0]].length;
+    const n = m.list[i], end = T.sub(n).every(k => T.ch(k.id).length < 2);   // no junction beyond: the way to one end, also when the type changes along it
     if (n.lock) { put(i, dimsOf(n, s)); continue; }
-    const role = end && n.up !== 0 ? 'E' : main.has(i) ? 'T' : 'B';
-    put(i, pick(m, i, q[i] / 3600 * m.exp[n.side], role, n.up ? m.A[m.up[i]] : Infinity));
+    const role = end && n.up !== 0 ? 'E' : main.has(i) ? 'T' : 'B', u = n.up ? m.up[i] : -1, round = dimsOf(n, s).round;
+    // a duct does not widen away from the fan; after a change of shape the sizes do not match, so the criterion decides alone
+    put(i, pick(m, i, q[i] / 3600 * m.exp[n.side], role, u >= 0 && m.dims[u].round === round ? m.A[u] : Infinity));
   }
   /** losses, and the loss needed from every piece to the worst end beyond it */
   const evaluate = () => {

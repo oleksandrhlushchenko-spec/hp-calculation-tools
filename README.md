@@ -1,15 +1,14 @@
 # HP Calculation tools
 
-Відкриті калькулятори для холодильної техніки, теплових насосів і вентиляції. Калькулятори циклів і теплообмінників побудовані на [CoolProp](https://coolprop.org). Кожен — одна HTML-сторінка, що працює в браузері без встановлення й без сервера (на комп'ютері й телефоні). Інтерфейс українською та англійською.
+Три відкриті калькулятори для холодильної техніки й теплових насосів на основі [CoolProp](https://coolprop.org). Кожен — одна HTML-сторінка, що працює в браузері без встановлення й без сервера (на комп'ютері й телефоні). Інтерфейс українською та англійською.
 
-Open calculators for refrigeration, heat-pump and ventilation engineering. The cycle and heat-exchanger tools are built on [CoolProp](https://coolprop.org). Each is a single HTML page that runs in the browser with no installation and no server (desktop and phone). Interface in Ukrainian and English.
+Three open calculators for refrigeration and heat-pump engineering built on [CoolProp](https://coolprop.org). Each is a single HTML page that runs in the browser with no installation and no server (desktop and phone). Interface in Ukrainian and English.
 
 | Calculator | What it does | Open |
 |---|---|---|
 | [CO₂ calculation tool](co2-tool/) | Transcritical CO₂ (R744) refrigeration plants: single-stage, booster, parallel compressor, gas coolers, IHX, exergy, piping, winter mode | [online](https://oleksandrhlushchenko-spec.github.io/hp-calculation-tools/co2/) |
 | [HTHP Calculation tool](hthp-tool/) | High-temperature heat-pump cycles: IHX, economizer, cascade, chains of heat pumps, pure fluids and mixtures, refrigerant search; water, air or steam as source and sink | [online](https://oleksandrhlushchenko-spec.github.io/hp-calculation-tools/hthp/) |
 | [HE Calculation tool](he-tool/) | Heat exchangers: finned-tube air coils (tube by tube, dry and wet), brazed plate and shell-and-tube; evaporators, condensers, gas coolers, liquid coolers; blends, own mixtures, brines | [online](https://oleksandrhlushchenko-spec.github.io/hp-calculation-tools/he/) |
-| [Duct Calculation tool](duct-tool/) | Air duct networks: draw the route in 3D, sizes, friction and local losses, balancing with dampers, fan curve and real flows, leakage, heat, bill of quantities; Excel, DXF, PDF | [online](https://oleksandrhlushchenko-spec.github.io/hp-calculation-tools/duct/) |
 
 Each page can also be downloaded from the site and opened offline (File → Save page as…).
 
@@ -22,13 +21,13 @@ Also here: [LBM GPU](lbm-gpu/), Python scripts that compute air flow in plenums 
 Node.js 20 or newer:
 
 ```
-cd co2-tool        # or hthp-tool, he-tool, duct-tool
+cd co2-tool        # or hthp-tool, he-tool
 npm ci
 npm test
 npm run build      # -> dist/index.html
 ```
 
-`.github/workflows/pages.yml` tests and builds all the pages and publishes them on GitHub Pages together with `site/index.html`.
+`.github/workflows/pages.yml` tests and builds all three pages and publishes them on GitHub Pages together with `site/index.html`.
 
 ## Compressor models / Моделі компресорів
 

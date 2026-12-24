@@ -1,6 +1,6 @@
 // Operations on the network: drawing, splitting, removing; random edits must never break the tree.
 import { example, type ExampleId } from '../src/core/examples';
-import { add, broken, remove, setLen, setRun, split, tidy, Tree, type Node, type Pt } from '../src/core/net';
+import { retype, add, broken, remove, setLen, setRun, split, tidy, Tree, type Node, type Pt } from '../src/core/net';
 import { solve } from '../src/core/calc';
 let bad = 0; const ok = (name: string, c: boolean, x: unknown = '') => { if (!c) { bad++; console.log('FAIL', name, x); } };
 const X: Pt = { x: 1, y: 0, z: 0 }, Y: Pt = { x: 0, y: 1, z: 0 }, Z: Pt = { x: 0, y: 0, z: 1 }, uk = (a: string) => a;
@@ -14,6 +14,22 @@ setLen(n, m, 2); ok('length moves the rest', n.find(k => k.id === b)!.x === 4.5 
 setRun(n, c, { d: 315, lock: true }); ok('size of a section', n.find(k => k.id === c)!.d === 315 && n.find(k => k.id === a)!.d !== 315);
 remove(n, c); ok('the straight duct is one piece again', n.length === 2 && new Tree(n).len(n.find(k => k.id === a)!) === 4.5 && !broken(n), n.length);
 remove(n, a); ok('empty', n.length === 0);
+// type of a new piece
+{
+  const t: Node[] = [], sys = { shape: 'r', mat: 'steel' }, at = (i: number) => t.find(k => k.id === i)!;
+  const p = add(t, 0, X, 4, 'D', { q: 500 }), f = add(t, p, Z, 1); retype(t, f, 'r', 'steel', sys); ok('the same type changes nothing', !at(f).brk && at(f).mat === 'sys');
+  retype(t, f, '', 'flex', sys); ok('flexible end is a section of its own', at(f).brk && at(f).mat === 'flex' && at(p).mat === 'sys');
+  const g = add(t, f, X, 1); retype(t, g, '', 'flex', sys); ok('the next piece stays in it', !at(g).brk && at(g).mat === 'flex');
+  const h = add(t, p, Y, 2); at(h).term!.q = 200; retype(t, h, 'q', '', sys); ok('a branch needs no mark', !at(h).brk && at(h).sh === 'q');
+  const R = solve(example('empty', uk).sys, t); ok('sections and losses follow the type', !R.err && R.secs.length === 3 && !R.by.get(h)!.dims.round && R.by.get(f)!.lam > 1.5 * R.by.get(p)!.lam, R.err || R.secs.length);
+}
+// sizes along a branch whose type changes on the way
+{
+  const p = example('empty', uk), t = p.nodes, sys = { shape: p.sys.shape, mat: p.sys.mat }, m = add(t, 0, X, 3, 'D', { q: 300 }); add(t, m, X, 3);
+  const b = add(t, m, Y, 2, 'D', { q: 300 }), d0 = solve(p.sys, t).by.get(b)!.dims.d, f = add(t, b, Y, 1); retype(t, f, '', 'flex', sys);
+  let R = solve(p.sys, t); ok('a flexible end does not change the size of the branch', R.by.get(b)!.dims.d === d0 && R.by.get(f)!.dims.d === d0, [d0, R.by.get(b)!.dims.d, R.by.get(f)!.dims.d]);
+  retype(t, b, 'q', '', sys); R = solve(p.sys, t); ok('after a change of shape the velocity limit holds', R.by.get(f)!.v <= p.sys.vE, R.by.get(f)!.v);
+}
 // random edits
 let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647, D: Pt[] = [X, Y, Z, { x: -1, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }, { x: 0, y: 0, z: -1 }, { x: 1, y: 1, z: 0 }];
 let solved = 0;

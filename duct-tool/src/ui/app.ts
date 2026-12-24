@@ -1,7 +1,7 @@
 // Application shell: parameters on the left, readings, tabs. The network is recalculated after every change.
 import { numbers, solve, SYS, type Result, type Sys } from '../core/calc';
 import { example, type ExampleId, type Project } from '../core/examples';
-import { add, blank, broken, remove, setLen, setRun, split, Tree, type Node, type Pt, type Term } from '../core/net';
+import { add, blank, broken, remove, retype, setLen, setRun, split, Tree, type Node, type Pt, type Term } from '../core/net';
 import { sizeText } from '../core/spec';
 import { dxf } from './dxf';
 import { buildXlsx, saveFile } from './export';
@@ -184,7 +184,9 @@ function schemeTab(p: HTMLElement): void {
   const old = document.getElementById('panel')?.scrollTop ?? 0;
   p.innerHTML = `<div class="zbar"><button type="button" id="btn-draw" class="pri" aria-pressed="${drawing}">✎ ${L('Малювати', 'Draw')}</button><span class="seg" role="group">${Object.keys(VIEWS).map(k => `<button type="button" data-view="${k}" aria-pressed="${st.view === k}">${VN[k]()}</button>`).join('')}</span><button type="button" id="btn-left" title="${L('Повернути ліворуч', 'Turn left')}" aria-label="${L('Повернути ліворуч', 'Turn left')}">⟲</button><button type="button" id="btn-right" title="${L('Повернути праворуч', 'Turn right')}" aria-label="${L('Повернути праворуч', 'Turn right')}">⟳</button><button type="button" id="btn-minus" aria-label="${L('Віддалити', 'Zoom out')}">−</button><button type="button" id="btn-plus" aria-label="${L('Наблизити', 'Zoom in')}">+</button><button type="button" id="btn-fit">${L('Уся схема', 'Fit')}</button>`
     + `<label class="inl">${L('Підписи', 'Labels')} <select id="labsel">${([['size', L('переріз', 'size')], ['v', L('швидкість', 'velocity')], ['q', L('витрата', 'flow')], ['dp', L('втрати', 'loss')], ['no', L('немає', 'none')]] as const).map(([k, t]) => opt(k, t, st.label)).join('')}</select></label><label class="inl">${L('Колір', 'Colour')} <select id="colsel">${([['side', L('сторона', 'side')], ['v', L('швидкість', 'velocity')], ['R', L('Па/м', 'Pa/m')], ['crit', L('критичний шлях', 'critical path')]] as const).map(([k, t]) => opt(k, t, st.colour)).join('')}</select></label></div>`
-    + `<div class="split"><div class="board${drawing ? ' drawing' : ''}" id="board"><svg id="net" class="net"></svg>${drawing ? `<div class="dopt"><label class="inl">${L('Довжина, м', 'Length, m')} <input type="text" inputmode="decimal" id="dl" size="6" value="${typed}" placeholder="${L('мишею', 'by mouse')}"></label><label class="inl">${L('Крок', 'Step')} <select id="stepsel">${[0.05, 0.1, 0.25, 0.5, 1].map(v => opt(String(v), num(v, 2).replace(/[.,]?0+$/, ''), String(st.step))).join('')}</select></label></div>` : ''}<p class="tipline" id="tipline"></p><div id="colleg"></div></div><aside class="panel" id="panel">${panel()}</aside></div>`;
+    + `<div class="split"><div class="board${drawing ? ' drawing' : ''}" id="board"><svg id="net" class="net"></svg>${drawing ? `<div class="dopt"><label class="inl">${L('Довжина, м', 'Length, m')} <input type="text" inputmode="decimal" id="dl" size="6" value="${typed}" placeholder="${L('мишею', 'by mouse')}"></label><label class="inl">${L('Крок', 'Step')} <select id="stepsel">${[0.05, 0.1, 0.25, 0.5, 1].map(v => opt(String(v), num(v, 2).replace(/[.,]?0+$/, ''), String(st.step))).join('')}</select></label>`
+      + `<label class="inl">${L('Форма', 'Shape')} <select id="k-sh">${opt('', L('як попередній', 'as before'), kind.sh)}${opt('r', L('круглий', 'round'), kind.sh)}${opt('q', L('прямокутний', 'rectangular'), kind.sh)}</select></label>`
+      + `<label class="inl">${L('Матеріал', 'Material')} <select id="k-mat">${opt('', L('як попередній', 'as before'), kind.mat)}${Object.keys(MATS).map(k => opt(k, matName(k), kind.mat)).join('')}</select></label></div>` : ''}<p class="tipline" id="tipline"></p><div id="colleg"></div></div><aside class="panel" id="panel">${panel()}</aside></div>`;
   $('panel').scrollTop = old; picture();
 }
 function board(): { w: number; h: number } { const b = $('board').getBoundingClientRect(); return { w: Math.max(200, Math.round(b.width)), h: Math.max(200, Math.round(b.height)) }; }
@@ -208,7 +210,9 @@ function place(dir: Pt, len: number, from: number, side?: 'D' | 'S'): number {
   if (!id) { say('warn', from === 0 && new Tree(st.p.nodes).ch(0).length > 1 ? L('Від вентилятора вже йдуть обидві сторони. Відгалужуйтеся від повітроводу.', 'Both sides of the fan are taken. Branch off from a duct.') : L('Тут уже є повітровід у цьому напрямку.', 'There is a duct in this direction already.')); return 0; }
   sel = id; return id;
 }
-function commit(): void { const g = aimed(); if (!g || anchor === null) return; const id = place(g.dir, exact() || g.len, anchor); if (!id) return; anchor = id; typed = ''; const e = document.getElementById('dl') as HTMLInputElement | null; if (e) e.value = ''; changed(); }
+/** type of the pieces being drawn; '' = as the duct they continue */
+const kind: { sh: '' | 'r' | 'q'; mat: string } = { sh: '', mat: '' };
+function commit(): void { const g = aimed(); if (!g || anchor === null) return; const id = place(g.dir, exact() || g.len, anchor); if (!id) return; retype(st.p.nodes, id, kind.sh, kind.mat, st.p.sys); anchor = id; typed = ''; const e = document.getElementById('dl') as HTMLInputElement | null; if (e) e.value = ''; changed(); }
 
 // ---------------------------------------------------------------- panel of the selected element
 const nf = (id: string, label: string, v: number | string, u: string, o = '') => `<div class="fld"><label for="${id}">${label}</label><input type="number" id="${id}" value="${v}" ${o}><span class="un">${u}</span></div>`;
@@ -320,7 +324,7 @@ function change(el: HTMLInputElement & HTMLSelectElement): void {
   if (d.pt) { check(el, 'pt', 0, 1e6, L('Крива вентилятора', 'Fan curve'), v => { s.pts[+d.pt!][d.f as 'q' | 'p'] = v; }) && changed(); return; }
   if (el.id === 'pname') { st.p.name = el.value.trim(); changed({ panel: false }); return; }
   if (el.id === 'labsel') { st.label = el.value as Label; save(); picture(); return; } if (el.id === 'colsel') { st.colour = el.value as Colour; save(); picture(); return; }
-  if (el.id === 'stepsel') { st.step = +el.value; save(); return; } if (el.id === 'end-sel') { endSel = +el.value; pane(); return; }
+  if (el.id === 'k-sh' || el.id === 'k-mat') { if (el.id === 'k-sh') kind.sh = el.value as typeof kind.sh; else kind.mat = el.value; el.blur(); return; } if (el.id === 'stepsel') { st.step = +el.value; save(); return; } if (el.id === 'end-sel') { endSel = +el.value; pane(); return; }
   if (el.id === 'addlen') { check(el, 'panel', 0.05, 1000, L('Довжина', 'Length'), v => { addLen = v; }); status(); return; }
   if (el.id === 'dl' || !n) return;
   const T = (): Term => n.term!;

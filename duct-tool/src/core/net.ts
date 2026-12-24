@@ -112,6 +112,16 @@ export function setLen(nodes: Node[], id: number, L: number): void {
 export function setRun(nodes: Node[], id: number, o: Partial<Pick<Node, SharedKey>>): void {
   const T = new Tree(nodes), n = T.by.get(id); if (n) for (const m of T.run(T.first(n))) Object.assign(m, o);
 }
+/** gives a new piece its own shape and material ('' = as they are); a change in the middle of a duct starts a new section.
+ *  `sys` holds what 'auto' and 'sys' stand for */
+export function retype(nodes: Node[], id: number, sh: '' | 'r' | 'q', mat: string, sys: { shape: string; mat: string }): void {
+  const T = new Tree(nodes), n = T.by.get(id); if (!n) return;
+  const form = sh !== '' && sh !== (n.sh === 'auto' ? sys.shape : n.sh), stuff = mat !== '' && mat !== (n.mat === 'sys' ? sys.mat : n.mat);
+  if (!form && !stuff) return;
+  if (n.up !== 0 && T.ch(n.up).length === 1) n.brk = true;
+  if (form) { n.sh = sh as 'r' | 'q'; n.lock = false; }
+  if (stuff) n.mat = mat;
+}
 /** what is wrong with a network read from a file: '' or the reason */
 export function broken(nodes: Node[]): string {
   if (new Set(nodes.map(n => n.id)).size !== nodes.length || nodes.some(n => !(n.id > 0))) return 'id';
