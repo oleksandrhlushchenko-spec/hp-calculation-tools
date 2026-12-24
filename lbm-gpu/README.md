@@ -1,8 +1,8 @@
 # LBM GPU: повітря в пленумах і повітроводах / air flow in plenums and ducts
 
-Розв'язувач тривимірної течії повітря методом ґраткових рівнянь Больцмана (LBM, D3Q19, модель Смагоринського) на відеокарті NVIDIA через [Warp](https://github.com/NVIDIA/warp). Рахує, як потік ділиться між патрубками, де він відривається від стінок і що змінює перфорований лист. Це скрипти Python, а не сторінка в браузері.
+Розв'язувач тривимірної течії повітря методом ґраткових рівнянь Больцмана (LBM, D3Q19, модель Смагоринського) на відеокарті NVIDIA через [Warp](https://github.com/NVIDIA/warp). Рахує, як потік ділиться між патрубками, де він відривається від стінок і що змінює перфорований лист. Це скрипти Python; той самий розв'язувач як сторінка в браузері: [CFD Calculation tool](../cfd-tool/).
 
-A 3D air-flow solver (lattice Boltzmann, D3Q19, Smagorinsky LES) for NVIDIA GPUs, written with [Warp](https://github.com/NVIDIA/warp). It shows how the flow splits between the pipes of a plenum, where it separates and what a perforated sheet changes. These are Python scripts, not a browser page.
+A 3D air-flow solver (lattice Boltzmann, D3Q19, Smagorinsky LES) for NVIDIA GPUs, written with [Warp](https://github.com/NVIDIA/warp). It shows how the flow splits between the pipes of a plenum, where it separates and what a perforated sheet changes. These are Python scripts; the same solver as a browser page is the [CFD Calculation tool](../cfd-tool/).
 
 ## Run / Запуск
 
