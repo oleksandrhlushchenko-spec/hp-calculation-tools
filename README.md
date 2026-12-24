@@ -9,7 +9,7 @@ Open calculators for refrigeration, heat-pump and ventilation engineering. Three
 | [CO₂ calculation tool](co2-tool/) | Transcritical CO₂ (R744) refrigeration plants: single-stage, booster, parallel compressor, gas coolers, IHX, exergy, piping, winter mode | [online](https://oleksandrhlushchenko-spec.github.io/hp-calculation-tools/co2/) |
 | [HTHP Calculation tool](hthp-tool/) | High-temperature heat-pump cycles: IHX, economizer, cascade, chains of heat pumps, pure fluids and mixtures, refrigerant search; water, air or steam as source and sink | [online](https://oleksandrhlushchenko-spec.github.io/hp-calculation-tools/hthp/) |
 | [HE Calculation tool](he-tool/) | Heat exchangers: finned-tube air coils (tube by tube, dry and wet), brazed plate and shell-and-tube; evaporators, condensers, gas coolers, liquid coolers; blends, own mixtures, brines | [online](https://oleksandrhlushchenko-spec.github.io/hp-calculation-tools/he/) |
-| [CFD Calculation tool](cfd-tool/) | Air flow in plenums and ducts on the graphics card (WebGPU, lattice Boltzmann): flow per pipe, separation, perforated sheets, field maps and 3D view | [online](https://oleksandrhlushchenko-spec.github.io/hp-calculation-tools/cfd/) |
+| [CFD Calculation tool](cfd-tool/) | Air flow in plenums and ducts on the graphics card (WebGPU, lattice Boltzmann): flow per pipe, separation, perforated sheets, field maps and 3D view | not published yet, build it from source |
 
 Each page can also be downloaded from the site and opened offline (File → Save page as…).
 
@@ -28,7 +28,7 @@ npm test
 npm run build      # -> dist/index.html
 ```
 
-`.github/workflows/pages.yml` tests and builds all four pages and publishes them on GitHub Pages together with `site/index.html`.
+`.github/workflows/pages.yml` tests and builds all four pages and publishes the CO₂, HTHP and HE ones on GitHub Pages together with `site/index.html`. The CFD page is not published yet.
 
 ## Compressor models / Моделі компресорів
 
