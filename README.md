@@ -1,8 +1,8 @@
 # HP Calculation tools
 
-Відкриті калькулятори для холодильної техніки, теплових насосів і вентиляції. Три з них побудовані на [CoolProp](https://coolprop.org), четвертий рахує течію повітря на відеокарті. Кожен — одна HTML-сторінка, що працює в браузері без встановлення й без сервера (на комп'ютері й телефоні). Інтерфейс українською та англійською.
+Відкриті калькулятори для холодильної техніки, теплових насосів і вентиляції. Три з них побудовані на [CoolProp](https://coolprop.org), четвертий рахує течію повітря на відеокарті, п'ятий — мережі повітроводів. Кожен — одна HTML-сторінка, що працює в браузері без встановлення й без сервера (на комп'ютері й телефоні). Інтерфейс українською та англійською.
 
-Open calculators for refrigeration, heat-pump and ventilation engineering. Three are built on [CoolProp](https://coolprop.org), the fourth computes air flow on the graphics card. Each is a single HTML page that runs in the browser with no installation and no server (desktop and phone). Interface in Ukrainian and English.
+Open calculators for refrigeration, heat-pump and ventilation engineering. Three are built on [CoolProp](https://coolprop.org), the fourth computes air flow on the graphics card, the fifth calculates air duct networks. Each is a single HTML page that runs in the browser with no installation and no server (desktop and phone). Interface in Ukrainian and English.
 
 | Calculator | What it does | Open |
 |---|---|---|
