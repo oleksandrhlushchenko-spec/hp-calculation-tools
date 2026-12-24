@@ -9,7 +9,7 @@ The code in this repository is under the MIT licence (see LICENSE). The pages al
 | IBM Plex Sans (WOFF2 subsets) | `*/src/fonts/`, embedded in the pages | SIL Open Font License 1.1, `*/src/fonts/LICENSE-ibm-plex-sans.txt` |
 | PDF Report Sans: a subset of Liberation Sans, renamed as an OFL Modified Version | `co2-tool/src/data/font.json`, `hthp-tool/src/data/font.json` (embedded into exported PDF files) | SIL Open Font License 1.1, `*/src/data/LICENSE-font.txt` |
 
-Build tools only (not part of the pages): esbuild (MIT), TypeScript (Apache-2.0); Electron (MIT) and electron-builder (MIT) for the optional Windows build of the CO₂ tool.
+Build tools only (not part of the pages): esbuild (MIT), TypeScript (Apache-2.0), @webgpu/types (BSD-3-Clause); Electron (MIT) and electron-builder (MIT) for the optional Windows build of the CO₂ tool.
 
 Reference data used only in tests: published example results of python-hvac (T. Christiaens, MIT) and examples from NIST publications (public domain). Correlation coefficients were checked against NIST EVAP-COND, ht (C. Bell, MIT) and LaboThapPy (Apache-2.0); no code of these programs is included. The loss coefficients of the duct tool were checked against fluids (C. Bell, MIT); no code of it is included. No code of ACHP is used.
 
