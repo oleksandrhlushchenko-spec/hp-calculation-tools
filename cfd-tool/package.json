@@ -1,0 +1,19 @@
+{
+  "name": "cfd-calculation-tool",
+  "version": "0.1.0",
+  "description": "CFD Calculation tool: air flow in plenums and ducts by the lattice Boltzmann method on the graphics card (WebGPU), one HTML page",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc --noEmit && node tools/test.mjs geom_check cpu_check"
+  },
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@webgpu/types": "^0.1.60",
+    "esbuild": "^0.24.2",
+    "typescript": "5.9"
+  },
+  "author": "Oleksandr Hlushchenko"
+}

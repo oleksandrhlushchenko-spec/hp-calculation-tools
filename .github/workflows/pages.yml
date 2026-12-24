@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        app: [co2-tool, hthp-tool, he-tool]
+        app: [co2-tool, hthp-tool, he-tool, cfd-tool]
     defaults:
       run:
         working-directory: ${{ matrix.app }}
@@ -48,12 +48,13 @@ jobs:
           path: built
       - name: Put the pages together
         run: |
-          mkdir -p _site/co2 _site/hthp _site/he
+          mkdir -p _site/co2 _site/hthp _site/he _site/cfd
           cp site/index.html _site/index.html
           sed -i "s#SOURCE_URL#${{ github.server_url }}/${{ github.repository }}#" _site/index.html
           cp built/co2-tool/index.html _site/co2/index.html
           cp built/hthp-tool/index.html _site/hthp/index.html
           cp built/he-tool/index.html _site/he/index.html
+          cp built/cfd-tool/index.html _site/cfd/index.html
           cp LICENSE THIRD_PARTY_NOTICES.md _site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
