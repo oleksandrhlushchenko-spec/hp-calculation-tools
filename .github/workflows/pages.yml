@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        app: [co2-tool, hthp-tool, he-tool, cfd-tool]
+        app: [co2-tool, hthp-tool, he-tool, cfd-tool, duct-tool]
     defaults:
       run:
         working-directory: ${{ matrix.app }}
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: built
-      # cfd-tool is tested and built above but not published yet
+      # cfd-tool and duct-tool are tested and built above but not published yet
       - name: Put the pages together
         run: |
           mkdir -p _site/co2 _site/hthp _site/he
