@@ -17,7 +17,7 @@ On a Windows laptop with two graphics cards the browser may take the integrated 
 
 ## How far to trust it
 
-The solver is the one of [lbm-gpu](../lbm-gpu/) (Python, NVIDIA Warp), rewritten as WebGPU shaders, and its limits are the same: flow per pipe within about 5-7 % of OpenFOAM on one plenum; **pressure loss 40-60 % too high** in the sudden-expansion check, so do not select a fan by it; conclusions need a fine grid (3-4 mm for pipes of 160-200 mm); nothing has been compared with measurements on a real unit.
+The solver is the one of [lbm-gpu](../lbm-gpu/) (Python, NVIDIA Warp), rewritten as WebGPU shaders, and its limits are the same: flow in single pipes within 6 % of OpenFOAM with an even inlet and within 8 % with a skewed one, on two plenums; **pressure loss 40-60 % too high** in the sudden-expansion check, so do not select a fan by it; conclusions need a fine grid (3-4 mm for pipes of 160-200 mm); nothing has been compared with measurements on a real unit.
 
 ## Build and tests
 
