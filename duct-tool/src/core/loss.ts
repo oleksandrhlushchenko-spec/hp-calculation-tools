@@ -9,6 +9,8 @@ export const muAir = (tC: number) => { const T = tC + 273.15; return 1.716e-5 * 
 /** saturation pressure of water, Pa, and dew point, °C (Magnus) */
 export const pSat = (t: number) => 611.2 * Math.exp(17.62 * t / (243.12 + t));
 export const dewPoint = (t: number, rh: number) => { const g = Math.log(Math.max(rh, 0.1) / 100) + 17.62 * t / (243.12 + t); return 243.12 * g / (17.62 - g); };
+/** water in the air with the dew point t, kg per kg of dry air */
+export const humidity = (dew: number, p: number) => { const v = pSat(dew); return 0.622 * v / (p - v); };
 
 /** Darcy friction factor: Colebrook-White; laminar 64/Re, linear between Re 2300 and 4000 */
 export function lambda(Re: number, eD: number): number {
@@ -94,6 +96,13 @@ export function bladeAngle(zeta: number, round: boolean): number {
   if (zeta <= BLADE[0][c]) return BLADE[0][0] * zeta / BLADE[0][c];
   for (let k = 1; k < BLADE.length; k++) if (zeta <= BLADE[k][c]) { const a = BLADE[k - 1], b = BLADE[k]; return a[0] + (b[0] - a[0]) * Math.log(zeta / a[c]) / Math.log(b[c] / a[c]); }
   return 70;
+}
+/** ζ of the blade at an angle; the damper itself when open: 0.2 (an estimate) */
+export function bladeZeta(deg: number, round: boolean): number {
+  const c = round ? 1 : 2, d = Math.min(70, Math.max(0, deg));
+  if (d <= BLADE[0][0]) return 0.2 + (BLADE[0][c] - 0.2) * d / BLADE[0][0];
+  const k = BLADE.findIndex(b => b[0] >= d), a = BLADE[k - 1], b = BLADE[k];
+  return a[c] * (b[c] / a[c]) ** ((d - a[0]) / (b[0] - a[0]));
 }
 /** leakage factor of the tightness class, m³/(s·m²) at 1 Pa: f = k·p^0.65 (EN 12237, EN 1507) */
 export const LEAK: Record<string, number> = { no: 0, A: 0.027e-3, B: 0.009e-3, C: 0.003e-3, D: 0.001e-3 };
