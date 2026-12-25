@@ -29,14 +29,14 @@ Without an NVIDIA GPU everything runs on one CPU core, several hundred times slo
 
 ## How far to trust it / Наскільки вірити
 
-- **Flow per pipe:** on a four-pipe plenum it differed from OpenFOAM (simpleFoam, k-omega SST) by up to about 5 % with an even inlet and up to about 7 % with a skewed one.
+- **Flow per pipe:** on two plenums, with four and six pipes, single pipes differed from OpenFOAM (simpleFoam, k-omega SST) by up to 6 % with an even inlet and up to 8 % with a skewed one (3-5 mm cells).
 - **Pressure: do not use it for selection.** In the sudden-expansion check the loss is 0.34-0.39 against 0.25 in theory; OpenFOAM gives 0.24.
 - **Grid matters.** A plenum that looked balanced on 12 mm cells was not balanced on 4 mm. Repeat every result on a finer grid, 3-4 mm for pipes of 160-200 mm.
 - The run can diverge into NaN, for example with strongly uneven inlet flow and a sheet. Lower the inlet velocity or raise `nu`.
 - The inlet velocities are fixed, so the solver does not show how a real fan reacts to resistance.
 - Walls have no wall function, all pipes end at the same pressure, and nothing here has been compared with measurements on a real unit.
 
-- **Витрата по патрубках:** розбіжність з OpenFOAM до 5 % за рівного входу і до 7 % за перекошеного (один пленум на чотири патрубки).
+- **Витрата по патрубках:** розбіжність з OpenFOAM по окремих патрубках до 6 % за рівного входу і до 8 % за перекошеного (два пленуми, на чотири й на шість патрубків, комірка 3-5 мм).
 - **Тиск для підбору не брати:** на перевірці з раптовим розширенням втрати завищені на 40-60 %.
 - **Сітка вирішує:** на 12 мм пленум здавався рівним, на 4 мм уже ні. Перевіряйте на дрібнішій сітці.
 - З вимірами на реальному блоці не порівнювали.
