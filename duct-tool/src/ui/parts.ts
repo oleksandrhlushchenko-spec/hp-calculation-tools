@@ -1,6 +1,7 @@
 // Names and symbols of the components, their card in the panel and the table of all components.
 import type { PartRes, Result } from '../core/calc';
 import type { Item } from '../core/net';
+import type { PairRes, Role } from '../core/pair';
 import { PARTS, type Group } from '../core/parts';
 import { L, num } from './i18n';
 import { esc } from './plot';
@@ -37,21 +38,28 @@ export function effect(x: PartRes): string {
   return '';
 }
 const opt = (v: string, t: string, cur: string) => `<option value="${v}"${v === cur ? ' selected' : ''}>${t}</option>`;
-/** list of the components of a piece; the open one shows its fields */
-export function cards(items: Item[], open: number, len: number, find: (i: number) => PartRes | undefined): string {
+const kv = (a: string, b: string) => `<div><dt>${a}</dt><dd>${b}</dd></div>`;
+/** what the heat recovery unit does between the two networks */
+export const pairList = (p: PairRes) => '<dl class="kvl one">' + kv(L('Припливне повітря', 'Supply air'), `${num(p.a1, 1)} → ${num(p.a2, 1)} °C`) + kv(L('Витяжне повітря', 'Exhaust air'), `${num(p.b1, 1)} → ${num(p.b2, 1)} °C`) + kv(L('Дійсна ефективність', 'Actual efficiency'), `${num(p.etaA, 0)} %`) + kv(L('Тепло', 'Heat'), kW(p.heat)) + (p.water > 0.05 ? kv(L('Конденсат', 'Condensate'), `${num(p.water, 1)} ${L('кг/год', 'kg/h')}`) : '') + '</dl>';
+/** list of the components of a piece; the open one shows its fields. net = the other network, if there is one: its role and
+ *  the common work of the two heat recovery units */
+export function cards(items: Item[], open: number, len: number, find: (i: number) => PartRes | undefined, net: { role: Role; pair: PairRes | null } | null = null): string {
   const f = (i: number, k: string, label: string, v: number | string, u: string, lim: string) => `<div class="fld"><label for="c-${k}">${label}</label><input type="number" id="c-${k}" data-ci="${i}" data-cf="${k}" value="${v}" ${lim}><span class="un">${u}</span></div>`;
   return items.map((e, i) => {
     const x = find(i), on = i === open, d = Math.abs(x?.dp ?? 0);
     let h = `<div class="cmpc${on ? ' on' : ''}"><button type="button" class="cmph" data-cmp="${i}" aria-expanded="${on}">${icon(e.k)}<span>${esc(itemName(e))}</span><b>${x ? `${x.dp < 0 ? '+' : '−'}${num(d, d < 10 ? 1 : 0)} ${Pa()}` : ''}</b></button>`;
     if (on) {
-      const fx = x ? effect(x) : ''; h += '<div class="cmpb">' + (fx ? `<p class="ro">${fx}</p>` : '');
+      const both = net && e.k === 'recup' && e.lk, common = both && net.pair && (net.pair.a === e || net.pair.b === e) ? net.pair : null, fx = x && !common ? effect(x) : ''; h += '<div class="cmpb">' + (fx ? `<p class="ro">${fx}</p>` : '');
       h += `<input type="text" class="txt" id="c-name" data-ci="${i}" data-cf="name" maxlength="60" placeholder="${kindName(e.k)}" aria-label="${L('Назва або марка', 'Name or model')}" value="${esc(e.name).replace(/"/g, '&quot;')}">`;
       if (e.k === 'fan') h += f(i, 'v', L('Тиск', 'Pressure'), e.v, Pa(), 'min="0" max="5000" step="10"') + f(i, 'qn', L('за витрати (порожньо — розрахункова)', 'at the flow (empty = design)'), e.qn || '', m3h(), `min="0" max="500000" step="10" placeholder="${x ? num(x.q, 0) : ''}"`) + f(i, 'eta', L('Повний ККД', 'Overall efficiency'), e.eta, '%', 'min="1" max="95" step="1"');
       else {
         h += `<div class="fld two"><label for="c-mode">${L('Втрати', 'Loss')}</label><select id="c-mode" data-ci="${i}" data-cf="mode">${opt('dp', L('у паскалях', 'in pascals'), e.mode)}${opt('z', L('коефіцієнт ζ', 'coefficient ζ'), e.mode)}${e.k === 'damper' ? opt('deg', L('кут лопаті', 'blade angle'), e.mode) : ''}</select></div>`;
         h += e.mode === 'z' ? f(i, 'v', 'ζ', e.v, '', 'min="0" max="5000" step="0.1"') : e.mode === 'deg' ? f(i, 'v', L('Кут від відкритого', 'Angle from open'), e.v, '°', 'min="0" max="70" step="5"') : f(i, 'v', L('Втрата тиску', 'Pressure loss'), e.v, Pa(), 'min="0" max="5000" step="5"') + f(i, 'qn', L('за витрати (порожньо — розрахункова)', 'at the flow (empty = design)'), e.qn || '', m3h(), `min="0" max="500000" step="10" placeholder="${x ? num(x.q, 0) : ''}"`);
       }
-      if (e.k === 'recup') h += f(i, 'eta', L('Ефективність за температурою', 'Temperature efficiency'), e.eta, '%', 'min="0" max="100" step="1"') + f(i, 'tx', L('Другий потік на вході', 'Second stream, inlet'), e.tx, '°C', 'min="-60" max="200" step="1"');
+      if (e.k === 'recup' && net) h += `<div class="fld two"><label for="c-lk">${L('Другий потік', 'Second stream')}</label><select id="c-lk" data-ci="${i}" data-cf="lk">${opt('1', net.role === 'exh' ? L('витяжна мережа', 'exhaust network') : L('припливна мережа', 'supply network'), e.lk ? '1' : '')}${opt('', L('задати температуру', 'given temperature'), e.lk ? '1' : '')}</select></div>`;
+      if (common) h += pairList(common) + (net!.role === 'sup' ? `<p class="ro">${L('Ефективність задано в рекуператорі припливної мережі.', 'The efficiency is set in the unit of the supply network.')}</p>` : f(i, 'eta', L('Ефективність за рівних витрат', 'Efficiency at equal flows'), e.eta, '%', 'min="0" max="95" step="1"'));
+      else if (both) h += `<p class="ro">${L('У другій мережі немає рекуператора. Поставте його там, і потоки зв’яжуться.', 'There is no heat recovery unit in the other network. Place one there and the streams will be linked.')}</p>`;
+      if (e.k === 'recup' && !common) h += f(i, 'eta', L('Ефективність за температурою', 'Temperature efficiency'), e.eta, '%', 'min="0" max="100" step="1"') + f(i, 'tx', L('Другий потік на вході', 'Second stream, inlet'), e.tx, '°C', 'min="-60" max="200" step="1"');
       if (e.k === 'heater' || e.k === 'eheater') h += f(i, 'tx', L('Нагріти до', 'Heat to'), e.tx, '°C', 'min="-60" max="200" step="1"');
       if (e.k === 'cooler') h += f(i, 'tx', L('Охолодити до', 'Cool to'), e.tx, '°C', 'min="-60" max="200" step="1"');
       h += f(i, 'len', L('Довжина', 'Length'), e.len, L('мм', 'mm'), 'min="0" max="10000" step="50"') + f(i, 'at', L('Відстань від початку відрізка', 'Distance from the start of the part'), +(e.at * len).toFixed(2), L('м', 'm'), `min="0" max="${len.toFixed(2)}" step="0.1"`);

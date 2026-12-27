@@ -22,6 +22,8 @@ export const SYS: Sys = {
   ins: 0, lamI: 0.04, hO: 8, tA: 20, rhA: 50, tB: -10, rhB: 85,
   curve: 'typ', pts: [{ q: 0, p: 400 }, { q: 1000, p: 380 }, { q: 2000, p: 300 }, { q: 3000, p: 130 }],
 };
+/** settings of the building and of the range of sizes, the same in the supply and the exhaust network */
+export const COMMON: (keyof Sys)[] = ['alt', 'dias', 'sides', 'lamI', 'hO', 'tA', 'rhA', 'tB', 'rhB'];
 export interface Dims { round: boolean; d: number; w: number; h: number }          // mm
 export type FitKind = '' | 'bend' | 'tran' | 'run' | 'branch' | 'split';
 export interface Piece {
@@ -35,8 +37,8 @@ export interface Piece {
 }
 export interface EndRes { n: Node; side: Side; q: number; loss: number; spare: number; pct: number }
 export interface Section { no: number; head: Node; pieces: Piece[]; L: number; crit: boolean }
-/** component in its place: loss (fan: gain, < 0), air before and after along the flow, heat to the air W, electric power W */
-export interface PartRes { n: Node; i: number; e: Item; no: number; q: number; v: number; dp: number; t1: number; t2: number; heat: number; power: number }
+/** component in its place: loss (fan: gain, < 0), air before and after along the flow, dew point before, heat to the air W, electric power W */
+export interface PartRes { n: Node; i: number; e: Item; no: number; q: number; v: number; dp: number; t1: number; t2: number; d1: number; heat: number; power: number }
 /** own = a flow controller or damper of the user that takes up the excess, otherwise a balancing device is added */
 export interface Damper { own: Item | null; n: Node; no: number; dp: number; zeta: number; deg: number; open: number; v: number }
 export interface Warn { k: string; id?: number; v?: Record<string, string | number> }
@@ -54,6 +56,8 @@ export const sameDims = (a: Dims, b: Dims) => a.round === b.round && (a.round ? 
 export const dimsOf = (n: Node, s: Sys): Dims => ({ round: (n.sh === 'auto' ? s.shape : n.sh) === 'r', d: n.d, w: n.w, h: n.h });
 export const matOf = (n: Node, s: Sys) => (n.mat === 'sys' ? s.mat : n.mat);
 
+/** second stream and efficiency of heat recovery units, set by the calculation of two networks (pair.ts) */
+export type Over = Map<Item, { tx: number; eta: number }>;
 /** the network with its geometry, sizes and constant data, ready for evaluation at any flows */
 export class Model {
   T: Tree; list: Node[] = []; ix = new Map<number, number>(); kids: number[][] = []; up: number[] = []; ends: number[] = [];
@@ -62,7 +66,7 @@ export class Model {
   q0: number[] = []; damp: number[] = []; leak: number[] = [];
   /** air in the pieces: density, viscosity, volume against 20 °C, and the nominal temperature behind them (components, no heat loss of the ducts) */
   rho: number[] = []; mu: number[] = []; exp: number[] = []; tn: number[] = []; p: number;
-  constructor(public s: Sys, nodes: Node[]) {
+  constructor(public s: Sys, nodes: Node[], private over: Over = new Map()) {
     this.T = new Tree(nodes); this.p = pAtm(s.alt);
     for (const r of this.T.ch(0)) this.list.push(...this.T.sub(r));
     this.list.forEach((n, i) => this.ix.set(n.id, i));
@@ -74,6 +78,8 @@ export class Model {
     this.list.forEach((n, i) => this.setT(i, n.side === 'D' ? s.tD : s.tS));
     this.resize();
   }
+  /** the component as it works in this calculation */
+  now(e: Item): Item { const o = this.over.get(e); return o ? { ...e, ...o } : e; }
   setT(i: number, t: number): void { this.tn[i] = t; this.rho[i] = rhoAir(t, this.p); this.mu[i] = muAir(t); this.exp[i] = volume(t); }
   /** state for a component of the piece i at the flow q */
   flow(i: number, q: number) { const v = this.vel(i, q); return { q, q0: this.q0[i], pd: this.rho[i] * v * v / 2, rho: this.rho[i], exp: this.exp[i], round: this.dims[i].round }; }
@@ -95,7 +101,7 @@ export class Model {
   warm(q: number[], dT: number): { a: Air; b: Air } {
     return this.walk(q, dT, (i, a) => {
       const D = this.list[i].side === 'D'; let at = 0, sum = 0, air = a;
-      for (const e of this.along(i)) { const x = D ? e.at : 1 - e.at; sum += (x - at) * air.t; at = x; if (treats(e)) air = treat(e, air, e.k === 'fan' ? lossOf(e, this.flow(i, q[i])).dp : 0, rhoAir(air.t, this.p)); }
+      for (const e of this.along(i)) { const x = D ? e.at : 1 - e.at; sum += (x - at) * air.t; at = x; if (treats(e)) air = treat(this.now(e), air, e.k === 'fan' ? lossOf(e, this.flow(i, q[i])).dp : 0, rhoAir(air.t, this.p), this.p); }
       this.setT(i, sum + (1 - at) * air.t); return air;
     });
   }
@@ -197,8 +203,8 @@ export function sizes(s: Sys, round: boolean): Dims[] {
   return o;
 }
 
-export function solve(s: Sys, nodes: Node[]): Result {
-  const m = new Model(s, nodes), T = m.T, N = m.list.length;
+export function solve(s: Sys, nodes: Node[], over: Over = new Map()): Result {
+  const m = new Model(s, nodes, over), T = m.T, N = m.list.length;
   const res: Result = { pieces: [], by: new Map(), secs: [], secOf: new Map(), ends: [], dampers: [], parts: [], qD: 0, qS: 0, qFan: 0, pD: 0, pS: 0, pNet: 0, pFan: 0, power: 0, pParts: 0, tFan: s.tS, tOut: s.tD, sfp: 0, sfpClass: 0, leakD: 0, leakS: 0, area: 0, vMax: 0, crit: new Set(), imbalance: 0, warns: [], err: '' };
   if (!N) { res.err = 'empty'; return res; }
   if (!numbers(s.dias).length || !sizes(s, false).length) { res.err = 'series'; return res; }
@@ -337,7 +343,7 @@ function under(m: Model, j: number, i: number): boolean { for (let k = j; k >= 0
 /** air temperature along the ducts with their heat exchange and components, temperatures of the duct wall inside and outside */
 function heat(m: Model, q: number[], dT: number) {
   const s = m.s, o = m.list.map(() => ({ t1: 0, t2: 0, ts: 0, ti: 0, cond: '' as '' | 'out' | 'in', insNeed: 0, ins: 0 }));
-  const parts = new Map<Item, { t1: number; t2: number; heat: number }>();
+  const parts = new Map<Item, { t1: number; t2: number; d1: number; heat: number }>();
   m.walk(q, dT, (i, a) => {
     const n = m.list[i], B = n.zone === 'b', ta = B ? s.tB : s.tA, dO = dewPoint(ta, B ? s.rhB : s.rhA), th = (n.ins < 0 ? s.ins : n.ins) / 1000, D = m.dh[i], v = m.vel(i, q[i]), Re = m.rho[i] * v * D / m.mu[i];
     const hi = Math.max(3.66, 0.023 * Re ** 0.8 * 0.71 ** 0.4) * 0.0257 / D, P = perOf(m.dims[i]);
@@ -352,8 +358,8 @@ function heat(m: Model, q: number[], dT: number) {
       air = { t: t2, dew: Math.min(air.dew, t2) }; at = to;
     };
     for (const e of m.along(i)) {
-      go(n.side === 'D' ? e.at : 1 - e.at); const b = treats(e) ? treat(e, air, e.k === 'fan' ? lossOf(e, m.flow(i, q[i])).dp : 0, rhoAir(air.t, m.p)) : air;
-      parts.set(e, { t1: air.t, t2: b.t, heat: duty(air, b, mass, m.p) }); air = b;
+      go(n.side === 'D' ? e.at : 1 - e.at); const b = treats(e) ? treat(m.now(e), air, e.k === 'fan' ? lossOf(e, m.flow(i, q[i])).dp : 0, rhoAir(air.t, m.p), m.p) : air;
+      parts.set(e, { t1: air.t, t2: b.t, d1: air.dew, heat: duty(air, b, mass, m.p) }); air = b;
     }
     go(1); const w = worst!; let need = 0;
     if (w.cond) for (need of [6, 9, 13, 19, 25, 32, 40, 50, 60, 80, 100, 120, 150, 0]) { if (!need) break; const x = U(need / 1000), f = x.u * (w.tw - ta); if (w.cond === 'out' ? ta + f / (s.hO * x.k) >= dO : w.tw - f / hi >= w.dI) break; }

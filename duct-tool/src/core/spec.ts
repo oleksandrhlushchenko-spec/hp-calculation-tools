@@ -2,6 +2,9 @@
 import { areaOf, matOf, perOf, sameDims, type Dims, type Piece, type Result, type Sys } from './calc';
 import { Tree, type Item, type Node } from './net';
 
+/** skip = a component that is counted in the other network (the common heat recovery unit) */
+export interface Counted { sys: Sys; nodes: Node[]; r: Result; skip?: Item }
+
 export const sizeText = (d: Dims) => (d.round ? 'Ø' + d.d : `${d.w}×${d.h}`);
 /** sheet thickness of ordinary galvanized ducts by the diameter or the longer side, mm (values of SNiP 41-01, app. H) */
 export function sheet(d: Dims): number {
@@ -9,8 +12,14 @@ export function sheet(d: Dims): number {
   const a = Math.max(d.w, d.h); return a <= 250 ? 0.5 : a <= 1000 ? 0.7 : 0.9;
 }
 export interface Row { kind: 'duct' | 'bend' | 'tran' | 'tee' | 'item' | 'damper' | 'end' | 'ins'; a: string; b?: string; n: number; unit: 'm' | 'pcs' | 'm2'; area?: number; mass?: number; th?: number; mat?: string; deg?: number; style?: string; side?: 'D' | 'S'; v?: number; e?: Item }
-export function spec(s: Sys, nodes: Node[], r: Result): Row[] {
-  const T = new Tree(nodes), m = new Map<string, Row>();
+/** quantities of one or more networks together */
+export function spec(nets: Counted[]): Row[] {
+  const m = new Map<string, Row>(); for (const n of nets) count(n, m);
+  const order = ['duct', 'bend', 'tee', 'tran', 'damper', 'item', 'end', 'ins'], big = (x: Row) => parseFloat(x.a.replace('Ø', ''));
+  return [...m.values()].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || Number(a.a.includes('Ø')) - Number(b.a.includes('Ø')) || big(b) - big(a));
+}
+function count({ sys: s, nodes, r, skip }: Counted, m: Map<string, Row>): void {
+  const T = new Tree(nodes);
   const put = (key: string, o: Row) => { const e = m.get(key); if (e) { e.n += o.n; if (o.area) e.area = (e.area ?? 0) + o.area; if (o.mass) e.mass = (e.mass ?? 0) + o.mass; } else m.set(key, { ...o }); };
   const size = (p: Piece) => sizeText(p.dims);
   for (const p of r.pieces) {
@@ -25,9 +34,7 @@ export function spec(s: Sys, nodes: Node[], r: Result): Row[] {
     if (p.n.term) put(`end${p.side}${p.n.term.kind}${p.n.term.v}${Math.round(p.q - p.leak)}${size(p)}`, { kind: 'end', a: size(p), n: 1, unit: 'pcs', side: p.side, v: p.q - p.leak });
     if (p.ins > 0) { const x = 2 * p.ins, d: Dims = { ...p.dims, d: p.dims.d + x, w: p.dims.w + x, h: p.dims.h + x }; put(`ins${p.ins}`, { kind: 'ins', a: String(p.ins), n: perOf(d) * p.Lf, unit: 'm2' }); }
   }
-  for (const x of r.parts) { const p = r.by.get(x.n.id)!, e = x.e, kW = ['heater', 'eheater', 'cooler', 'recup'].includes(e.k) ? Math.round(Math.abs(x.heat) / 100) / 10 : 0; put(`item${size(p)}${kW}${JSON.stringify([e.k, e.name, e.mode, e.v, e.qn, e.len, e.tx, e.eta])}${e.k === 'fan' ? Math.round(x.q) : ''}`, { kind: 'item', a: size(p), n: 1, unit: 'pcs', e, v: e.k === 'fan' ? e.qn || x.q : kW }); }
+  for (const x of r.parts) if (x.e !== skip) { const p = r.by.get(x.n.id)!, e = x.e, kW = ['heater', 'eheater', 'cooler', 'recup'].includes(e.k) ? Math.round(Math.abs(x.heat) / 100) / 10 : 0; put(`item${size(p)}${kW}${JSON.stringify([e.k, e.name, e.mode, e.v, e.qn, e.len, e.tx, e.eta])}${e.k === 'fan' ? Math.round(x.q) : ''}`, { kind: 'item', a: size(p), n: 1, unit: 'pcs', e, v: e.k === 'fan' ? e.qn || x.q : kW }); }
   for (const d of r.dampers) if (!d.own) { const p = r.by.get(d.n.id)!; put(`damper${size(p)}`, { kind: 'damper', a: size(p), n: 1, unit: 'pcs', style: s.bal }); }
   function tran(a: Piece, b: Piece) { const [x, y] = areaOf(a.dims) >= areaOf(b.dims) ? [a, b] : [b, a]; put(`tran${size(x)}${size(y)}`, { kind: 'tran', a: size(x), b: size(y), n: 1, unit: 'pcs' }); }
-  const order = ['duct', 'bend', 'tee', 'tran', 'damper', 'item', 'end', 'ins'], big = (x: Row) => parseFloat(x.a.replace('Ø', ''));
-  return [...m.values()].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || Number(a.a.includes('Ø')) - Number(b.a.includes('Ø')) || big(b) - big(a));
 }

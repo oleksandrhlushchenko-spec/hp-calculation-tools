@@ -3,13 +3,16 @@ import { type Piece, type Result, type Section, type Sys } from '../core/calc';
 import { curveOf, fanP, Plant, type Curve } from '../core/fan';
 import { dewPoint } from '../core/loss';
 import { Tree, type Node } from '../core/net';
+import type { PairRes, Role } from '../core/pair';
 import { sizeText, spec, type Row } from '../core/spec';
 import type { Cell, Sheet } from './export';
 import { L, num } from './i18n';
 import { itemName, kindName, partRows } from './parts';
 import { esc, plot } from './plot';
 
-export interface Ctx { sys: Sys; nodes: Node[]; r: Result; name: string; end: number }
+/** a network with its results; all = every network of the project, the supply first */
+export interface Ctx { sys: Sys; nodes: Node[]; r: Result; name: string; end: number; role: Role; all: Ctx[]; pair: PairRes | null }
+export const netName = (k: Role) => (k === 'sup' ? L('Приплив', 'Supply') : L('Витяжка', 'Exhaust'));
 export const MATS: Record<string, [string, string]> = { steel: ['Оцинкована сталь', 'Galvanized steel'], plastic: ['Пластик, гладкий', 'Plastic, smooth'], flex: ['Гнучкий повітровід', 'Flexible duct'], concrete: ['Бетон', 'Concrete'], brick: ['Цегла', 'Brickwork'] };
 export const matName = (k: string) => L(...(MATS[k] ?? MATS.steel));
 export function endName(c: { r: Result }, n: Node): string {
@@ -102,7 +105,12 @@ export function heatTab(c: Ctx): string {
   });
   const dD = num(sys.tLink === 'suc' ? dewPoint(sys.tS, sys.rhS) : dewPoint(sys.tD, sys.rhD), 1), de = r.ends.filter(e => e.side === 'D').map(e => r.by.get(e.n.id)!.t2);
   return `<h3>${L('Температура повітря й конденсат', 'Air temperature and condensation')}</h3>` + table(['№', L('Переріз, мм', 'Size, mm'), `l, ${m()}`, L('Навколо', 'Around'), L('Ізоляція, мм', 'Insulation, mm'), L('Вхід, °C', 'In, °C'), L('Вихід, °C', 'Out, °C'), L('Поверхня зовні, °C', 'Outer surface, °C'), L('Стінка всередині, °C', 'Wall inside, °C'), L('Конденсат', 'Condensation'), L('Потрібна ізоляція, мм', 'Insulation needed, mm')], b)
-    + `<p class="foot">${L(`Точка роси: у приміщенні ${num(dewPoint(sys.tA, sys.rhA), 1)} °C, зовні ${num(dewPoint(sys.tB, sys.rhB), 1)} °C, повітря нагнітання ${dD} °C, всмоктування ${num(dewPoint(sys.tS, sys.rhS), 1)} °C.`, `Dew point: indoors ${num(dewPoint(sys.tA, sys.rhA), 1)} °C, outdoors ${num(dewPoint(sys.tB, sys.rhB), 1)} °C, discharge air ${dD} °C, suction air ${num(dewPoint(sys.tS, sys.rhS), 1)} °C.`)}${de.length ? ' ' + L(`На випусках ${num(Math.min(...de), 1)}…${num(Math.max(...de), 1)} °C.`, `At the outlets ${num(Math.min(...de), 1)}…${num(Math.max(...de), 1)} °C.`) : ''}</p>`;
+    + `<p class="foot">${L(`Точка роси: у приміщенні ${num(dewPoint(sys.tA, sys.rhA), 1)} °C, зовні ${num(dewPoint(sys.tB, sys.rhB), 1)} °C, повітря нагнітання ${dD} °C, всмоктування ${num(dewPoint(sys.tS, sys.rhS), 1)} °C.`, `Dew point: indoors ${num(dewPoint(sys.tA, sys.rhA), 1)} °C, outdoors ${num(dewPoint(sys.tB, sys.rhB), 1)} °C, discharge air ${dD} °C, suction air ${num(dewPoint(sys.tS, sys.rhS), 1)} °C.`)}${de.length ? ' ' + L(`На випусках ${num(Math.min(...de), 1)}…${num(Math.max(...de), 1)} °C.`, `At the outlets ${num(Math.min(...de), 1)}…${num(Math.max(...de), 1)} °C.`) : ''}</p>` + (c.pair ? pairTab(c.pair) : '');
+}
+const pairRows = (p: PairRes): [string, number, number, number, number][] => [[L('Приплив', 'Supply'), p.qa, p.a1, p.a2, p.etaA], [L('Витяжка', 'Exhaust'), p.qb, p.b1, p.b2, p.etaB]];
+function pairTab(p: PairRes): string {
+  return `<h3 class="mt">${L('Рекуператор між припливом і витяжкою', 'Heat recovery between supply and exhaust')}</h3>` + table([L('Потік', 'Stream'), `Q, ${m3h()}`, L('До, °C', 'Before, °C'), L('Після, °C', 'After, °C'), L('Ефективність за температурою, %', 'Temperature efficiency, %')], pairRows(p).map(([n, q, a, b, e]) => row([n, num(q, 0), num(a, 1), num(b, 1), num(e, 0)])), 'first')
+    + `<p class="foot">${L(`Передано ${num(p.heat / 1000, 2)} кВт.`, `Heat transferred: ${num(p.heat / 1000, 2)} kW.`)}${p.water > 0.05 ? ' ' + L(`Конденсату ${num(p.water, 1)} кг/год.`, `Condensate: ${num(p.water, 1)} kg/h.`) : ''} ${L(`Найхолодніше місце пластин близько ${num(p.wall, 1)} °C.`, `Coldest place of the plates: about ${num(p.wall, 1)} °C.`)}${p.ice ? ' ' + L(`Без обмерзання пластинчастий рекуператор працює від ${num(p.safe, 1)} °C припливного повітря на вході.`, `A plate unit stays free of ice from ${num(p.safe, 1)} °C of the entering supply air.`) : ''}</p>`;
 }
 
 // ---------------------------------------------------------------- quantities
@@ -122,21 +130,27 @@ export function rowName(x: Row): string {
   return `${L('Ізоляція', 'Insulation')} ${x.a} ${L('мм', 'mm')}`;
 }
 const unit = (x: Row) => (x.unit === 'm' ? m() : x.unit === 'm2' ? L('м²', 'm²') : L('шт.', 'pcs'));
+/** quantities of the whole project; the common heat recovery unit is counted once */
+const quantities = (c: Ctx) => spec(c.all.filter(x => !x.r.err).map(x => ({ ...x, skip: x.role === 'exh' ? c.pair?.b : undefined })));
 export function specTab(c: Ctx): string {
-  const R = spec(c.sys, c.nodes, c.r), D = R.filter(x => x.kind === 'duct'), f = D.reduce((a, x) => a + x.area!, 0), k = D.reduce((a, x) => a + (x.mass ?? 0), 0);
-  return `<h3>${L('Специфікація', 'Quantities')}</h3>` + table([L('Найменування', 'Item'), L('Од.', 'Unit'), L('Кількість', 'Quantity'), L('Площа, м²', 'Area, m²'), L('Маса, кг', 'Mass, kg')], [...R.map(x => row([esc(rowName(x)), unit(x), num(x.n, x.unit === 'pcs' ? 0 : 1), x.area ? num(x.area, 1) : '', x.mass ? num(x.mass, 0) : ''])), `<tr class="crit"><th>${L('Разом повітроводи', 'Ducts in total')}</th><td>${m()}</td><td>${num(D.reduce((a, x) => a + x.n, 0), 1)}</td><td>${num(f, 1)}</td><td>${k ? num(k, 0) : ''}</td></tr>`], 'first')
+  const R = quantities(c), D = R.filter(x => x.kind === 'duct'), f = D.reduce((a, x) => a + x.area!, 0), k = D.reduce((a, x) => a + (x.mass ?? 0), 0);
+  return `<h3>${c.all.length > 1 ? L('Специфікація, приплив і витяжка разом', 'Quantities, supply and exhaust together') : L('Специфікація', 'Quantities')}</h3>` + table([L('Найменування', 'Item'), L('Од.', 'Unit'), L('Кількість', 'Quantity'), L('Площа, м²', 'Area, m²'), L('Маса, кг', 'Mass, kg')], [...R.map(x => row([esc(rowName(x)), unit(x), num(x.n, x.unit === 'pcs' ? 0 : 1), x.area ? num(x.area, 1) : '', x.mass ? num(x.mass, 0) : ''])), `<tr class="crit"><th>${L('Разом повітроводи', 'Ducts in total')}</th><td>${m()}</td><td>${num(D.reduce((a, x) => a + x.n, 0), 1)}</td><td>${num(f, 1)}</td><td>${k ? num(k, 0) : ''}</td></tr>`], 'first')
     + `<p class="foot">${L('Довжини — по осях, разом із відводами й трійниками, без довжини компонентів і без запасу на відходи. Маса — лише лист, без фланців і кріплень. Товщина сталі — звичайна для загальної вентиляції.', 'Lengths are along the axes, bends and tees included, without the length of components and without allowance for waste. The mass is the sheet alone, without flanges and supports. Steel thickness is the usual one for general ventilation.')}</p>`;
 }
 
 // ---------------------------------------------------------------- workbook
-export function sheets(c: Ctx, R: Real): Sheet[] {
+export function sheets(nets: { c: Ctx; R: Real }[]): Sheet[] {
+  const c = nets[0].c, p = c.pair, two = nets.length > 1, o: Sheet[] = nets.flatMap(x => netSheets(x.c, x.R).map(s => (two ? { ...s, name: `${netName(x.c.role)}. ${s.name}` } : s)));
+  if (p) o.push({ name: L('Рекуператор', 'Heat recovery'), rows: [[L('Потік', 'Stream'), `Q, ${m3h()}`, L('До, °C', 'Before, °C'), L('Після, °C', 'After, °C'), L('Ефективність, %', 'Efficiency, %')], ...pairRows(p), [], [L('Тепло, кВт', 'Heat, kW'), p.heat / 1000], [L('Конденсат, кг/год', 'Condensate, kg/h'), p.water], [L('Найхолодніше місце пластин, °C', 'Coldest place of the plates, °C'), p.wall]] });
+  o.push({ name: L('Специфікація', 'Quantities'), rows: [[L('Найменування', 'Item'), L('Од.', 'Unit'), L('Кількість', 'Quantity'), L('Площа, м²', 'Area, m²'), L('Маса, кг', 'Mass, kg')], ...quantities(c).map((x): Cell[] => [rowName(x), unit(x), x.n, x.area ?? null, x.mass ?? null])] }); return o;
+}
+function netSheets(c: Ctx, R: Real): Sheet[] {
   const r = c.r, k3 = (n: Node) => R.P.m.ends.findIndex(i => R.P.m.list[i].id === n.id);
   const sec: Cell[][] = [['№', L('Сторона', 'Side'), `Q, ${m3h()}`, `l, ${m()}`, L('Переріз, мм', 'Size, mm'), `v, ${ms()}`, 'Re', 'λ', `R, ${Pa()}/${m()}`, L('Тертя, Па', 'Friction, Pa'), L('Фасонні, Па', 'Fittings, Pa'), L('Елементи й кінець, Па', 'Elements and end, Pa'), L('Регулювання, Па', 'Balancing, Pa'), L('Разом, Па', 'Total, Pa'), L('Від вентилятора, Па', 'From the fan, Pa'), L('Критичний шлях', 'Critical path')]];
   for (const x of r.secs) { const p = x.pieces[0]; sec.push([x.no, sideName(p.side), p.q, x.L, sizeText(p.dims), p.v, p.Re, p.lam, p.R, S(x, q => q.dpF), S(x, q => q.dpE), S(x, q => q.dpI + q.dpT), S(x, q => q.dpD), S(x, q => q.dp), x.pieces[x.pieces.length - 1].cum, x.crit ? L('так', 'yes') : '']); }
   const end: Cell[][] = [[L('Кінцевий пристрій', 'End'), L('Ділянка', 'Section'), L('Задано, м³/год', 'Set, m³/h'), L('Втрати шляху, Па', 'Path loss, Pa'), L('Запас, Па', 'Spare, Pa'), L('Нев’язка, %', 'Imbalance, %'), L('Без регулювання, м³/год', 'Without balancing, m³/h'), L('Після регулювання, м³/год', 'After balancing, m³/h')], ...r.ends.map((e): Cell[] => [endName(c, e.n), r.secOf.get(e.n.id)!.no, e.q, e.loss, e.spare, e.pct, R.open?.qe[k3(e.n)] ?? null, R.damped?.qe[k3(e.n)] ?? null])];
   const dam: Cell[][] = [[L('Ділянка', 'Section'), L('Переріз, мм', 'Size, mm'), L('Погасити, Па', 'To take up, Pa'), 'ζ', L('Кут лопаті, °', 'Blade angle, °'), L('Частка отвору діафрагми', 'Free area of an orifice plate')], ...r.dampers.map((d): Cell[] => [d.no, sizeText(r.by.get(d.n.id)!.dims), d.dp, d.zeta, d.deg, d.open])];
   const cmp: Cell[][] = [[L('Компонент', 'Component'), L('Ділянка', 'Section'), L('Переріз, мм', 'Size, mm'), `Q, ${m3h()}`, `v, ${ms()}`, `Δp, ${Pa()}`, L('До, °C', 'Before, °C'), L('Після, °C', 'After, °C'), L('Тепло, кВт', 'Heat, kW'), L('Електрична потужність, Вт', 'Electric power, W')], ...partRows(r).map(({ x, name }): Cell[] => [name, x.no, sizeText(r.by.get(x.n.id)!.dims), x.q, x.v, x.dp, x.t1, x.t2, x.heat / 1000, x.power])];
-  const sp: Cell[][] = [[L('Найменування', 'Item'), L('Од.', 'Unit'), L('Кількість', 'Quantity'), L('Площа, м²', 'Area, m²'), L('Маса, кг', 'Mass, kg')], ...spec(c.sys, c.nodes, r).map((x): Cell[] => [rowName(x), unit(x), x.n, x.area ?? null, x.mass ?? null])];
   const sum: Cell[][] = [[L('Показник', 'Quantity'), L('Значення', 'Value'), L('Од.', 'Unit')], [L('Витрата вентилятора', 'Fan flow'), r.qFan, m3h()], [L('Повний тиск вентилятора', 'Fan total pressure'), r.pFan, Pa()], [L('Нагнітання', 'Discharge'), r.pD, Pa()], [L('Всмоктування', 'Suction'), r.pS, Pa()], [L('Обладнання установки', 'Inside the unit'), c.sys.ahu, Pa()], [L('Потужність', 'Power'), r.power, L('Вт', 'W')], ...(r.pParts ? [[L('Канальні вентилятори', 'Duct fans'), r.pParts, L('Вт', 'W')] as Cell[]] : []), ['SFP', r.sfp, L('Вт/(м³/с)', 'W/(m³/s)')], [L('Витоки', 'Leakage'), r.leakD + r.leakS, m3h()]];
-  return [{ name: L('Підсумок', 'Summary'), rows: sum }, { name: L('Ділянки', 'Sections'), rows: sec }, { name: L('Кінцеві', 'Ends'), rows: end }, { name: L('Регулювання', 'Balancing'), rows: dam }, ...(r.parts.length ? [{ name: L('Компоненти', 'Components'), rows: cmp }] : []), { name: L('Специфікація', 'Quantities'), rows: sp }];
+  return [{ name: L('Підсумок', 'Summary'), rows: sum }, { name: L('Ділянки', 'Sections'), rows: sec }, { name: L('Кінцеві', 'Ends'), rows: end }, { name: L('Регулювання', 'Balancing'), rows: dam }, ...(r.parts.length ? [{ name: L('Компоненти', 'Components'), rows: cmp }] : [])];
 }

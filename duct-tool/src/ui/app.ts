@@ -1,7 +1,8 @@
 // Application shell: parameters on the left, readings, tabs. The network is recalculated after every change.
-import { numbers, solve, SYS, type Result, type Sys } from '../core/calc';
+import { numbers, SYS, type Result, type Sys } from '../core/calc';
 import { example, type ExampleId, type Project } from '../core/examples';
-import { add, blank, broken, remove, retype, setLen, setRun, split, Tree, type Item as Comp, type Node, type Pt, type Term } from '../core/net';
+import { add, blank, broken, FAN, remove, retype, setLen, setRun, split, Tree, type Item as Comp, type Node, type Pt, type Term } from '../core/net';
+import { beside, mate, share, solvePair, type Net, type PairRes, type Role } from '../core/pair';
 import { part, PARTS } from '../core/parts';
 import { sizeText } from '../core/spec';
 import { dxf } from './dxf';
@@ -10,8 +11,8 @@ import { L, num, setLang, type Lang } from './i18n';
 import { methTab } from './meth';
 import { cards, kindName, kindOpts } from './parts';
 import { esc, plotSize } from './plot';
-import { balTab, endName, fanTab, heatTab, matName, MATS, pressTab, real, secTab, sheets, specTab, type Ctx, type Real } from './tabs';
-import { aim, along, draw, fit, ghost, project, VIEWS, type Cam, type Colour, type Label, type P2, type Paint } from './view';
+import { balTab, endName, fanTab, heatTab, matName, MATS, netName, pressTab, real, secTab, sheets, specTab, type Ctx, type Real } from './tabs';
+import { aim, along, draw, fit, ghost, project, VIEWS, type Cam, type Colour, type Far, type Label, type P2, type Paint } from './view';
 
 declare const __APP_VERSION__: string;
 type Theme = 'auto' | 'light' | 'dark';
@@ -53,7 +54,11 @@ for (const g of GROUPS) for (const i of g.items) { if ('k' in i) FIELD[i.k] = i;
 
 /** a project from a file or an earlier visit: known fields of the right kind only */
 function clean(o: unknown): Project {
-  const s = (o ?? {}) as { sys?: Record<string, unknown>; nodes?: unknown[]; name?: unknown }, sys = clone(SYS) as unknown as Record<string, unknown>, src = s.sys ?? {};
+  const p = o as { name?: unknown; twin?: unknown } | null, a = cleanNet(o), t = p?.twin && typeof p.twin === 'object' ? cleanNet(p.twin) : null;
+  if (t) { if (t.role === a.role) t.role = a.role === 'sup' ? 'exh' : 'sup'; share(a, t); } return { ...a, twin: t, name: String(p?.name ?? '').slice(0, 80) };
+}
+function cleanNet(o: unknown): Net {
+  const s = (o ?? {}) as { sys?: Record<string, unknown>; nodes?: unknown[]; role?: unknown; at?: Partial<Pt> }, sys = clone(SYS) as unknown as Record<string, unknown>, src = s.sys ?? {};
   for (const k of Object.keys(sys)) {
     const v = src[k], f = FIELD[k];
     if (k === 'pts') { if (Array.isArray(v) && v.length > 1) sys.pts = v.slice(0, 30).map(p => ({ q: Number((p as { q: unknown })?.q) || 0, p: Number((p as { p: unknown })?.p) || 0 })); }
@@ -68,13 +73,15 @@ function clean(o: unknown): Project {
     if (Array.isArray(n.items)) e.items = n.items.slice(0, 20).map((i, j, A): Comp => {
       // files of 0.1.x have only the kind, the unit and the value
       const a = i as Record<string, unknown>, f = (k: string, lo: number, hi: number, z: number) => (typeof a[k] === 'number' && (a[k] as number) >= lo && (a[k] as number) <= hi ? a[k] as number : z), k = typeof a.k === 'string' && Object.hasOwn(PARTS, a.k) ? a.k : 'other', b = part(k);
-      return { k, name: String(a.name ?? '').slice(0, 60), mode: a.mode === 'dp' || (a.mode === 'deg' && k === 'damper') ? a.mode : k === 'fan' ? 'dp' : 'z', v: f('v', 0, 5000, 0), qn: f('qn', 0, 500000, 0), len: f('len', 0, 10000, 0), at: f('at', 0, 1, 0.5 + (j - (A.length - 1) / 2) * 0.9 / A.length), tx: f('tx', -60, 200, b.tx), eta: f('eta', 0, 100, b.eta) };
+      return { k, name: String(a.name ?? '').slice(0, 60), mode: a.mode === 'dp' || (a.mode === 'deg' && k === 'damper') ? a.mode : k === 'fan' ? 'dp' : 'z', v: f('v', 0, 5000, 0), qn: f('qn', 0, 500000, 0), len: f('len', 0, 10000, 0), at: f('at', 0, 1, 0.5 + (j - (A.length - 1) / 2) * 0.9 / A.length), tx: f('tx', -60, 200, b.tx), eta: f('eta', 0, 100, b.eta), lk: a.lk === undefined ? b.lk : k === 'recup' && a.lk === true };
     });
     if (t) e.term = { name: String(t.name ?? '').slice(0, 60), q: Math.max(0, Number(t.q) || 0), kind: t.kind === 'open' || t.kind === 'z' ? t.kind : 'dp', v: Math.max(0, Number(t.v) || 0) };
     return e;
   });
   const e = broken(nodes); if (e) throw new Error(e);
-  return { sys: sys as unknown as Sys, nodes, name: String(s.name ?? '').slice(0, 80) };
+  // files before 0.3 do not say what the network is for: more ends on the suction side mean an exhaust network
+  const ends = (d: 'D' | 'S') => nodes.filter(n => n.term && n.side === d).length, c = (k: keyof Pt) => { const v = s.at?.[k]; return typeof v === 'number' && Math.abs(v) <= 5000 ? v : 0; };
+  return { sys: sys as unknown as Sys, nodes, role: s.role === 'sup' || s.role === 'exh' ? s.role : ends('S') > ends('D') ? 'exh' : 'sup', at: { x: c('x'), y: c('y'), z: c('z') } };
 }
 
 let st: State = { p: example('office', L), lang: 'uk', theme: 'auto', tab: 'scheme', open: { ins: false }, view: 'iso', colour: 'side', label: 'v', step: 0.1 };
@@ -84,34 +91,38 @@ function load(): void {
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* storage full or closed */ } };
 
 // ---------------------------------------------------------------- state of the page
-let r: Result, sel = 0, drawing = false, anchor: number | null = null, mouse: P2 | null = null, cam: Cam = { az: -35, el: 28, s: 30, x: 0, y: 0 }, camOk = false, endSel = 0, typed = '', selPart = -1, putting = '';
-let msg: { cls: string; txt: string } | null = null, realNow: Real | null = null;
+let r: Result, r2: Result | null = null, pair: PairRes | null = null, sel = 0, drawing = false, anchor: number | null = null, mouse: P2 | null = null, cam: Cam = { az: -35, el: 28, s: 30, x: 0, y: 0 }, camOk = false, endSel = 0, typed = '', selPart = -1, putting = '';
+let msg: { cls: string; txt: string } | null = null, realNow: Real | null = null, realFar: Real | null = null;
 const past: string[] = [], future: string[] = [], bad = new Map<string, string>();
 const snap = () => JSON.stringify(st.p);
 let now = snap();
-const ctx = (): Ctx => ({ sys: st.p.sys, nodes: st.p.nodes, r, name: st.p.name, end: endSel });
-const live = () => (realNow ??= real(ctx()));
-function compute(): void { r = solve(st.p.sys, st.p.nodes); realNow = null; }
+/** the open network with its results; `all` holds both networks, the supply first */
+function ctx(): Ctx {
+  const one = (n: Net, x: Result, end: number): Ctx => ({ sys: n.sys, nodes: n.nodes, r: x, name: st.p.name, end, role: n.role, all: [], pair }), a = one(st.p, r, endSel), t = st.p.twin, b = t && r2 ? one(t, r2, 0) : null;
+  a.all = b ? (a.role === 'sup' ? [a, b] : [b, a]) : [a]; if (b) b.all = a.all; return a;
+}
+const live = () => (realNow ??= real(ctx())), farLive = (c: Ctx) => (realFar ??= real(c));
+function compute(): void { share(st.p, st.p.twin); ({ r, r2, pair } = solvePair(st.p, st.p.twin)); realNow = realFar = null; }
 /** after every change of the project: history, calculation, page */
 function changed(o: { rail?: boolean; panel?: boolean; keep?: boolean } = {}): void {
-  const s = snap(); if (s !== now) { past.push(now); if (past.length > 100) past.shift(); future.length = 0; now = s; }
-  if (!o.keep) msg = null; compute(); save(); if (o.rail) rebuild(); kpis(); status(); if (st.tab === 'scheme' && o.panel === false) picture(); else pane(); undoMarks();
+  share(st.p, st.p.twin); const s = snap(); if (s !== now) { past.push(now); if (past.length > 100) past.shift(); future.length = 0; now = s; }
+  if (!o.keep) msg = null; compute(); save(); if (o.rail) rebuild(); kpis(); netBar(); status(); if (st.tab === 'scheme' && o.panel === false) picture(); else pane(); undoMarks();
 }
 function travel(from: string[], to: string[]): void {
-  const s = from.pop(); if (!s) return; to.push(now); st.p = JSON.parse(s) as Project; now = s; selPart = -1; if (!st.p.nodes.some(n => n.id === sel)) sel = 0; anchor = null; msg = null; bad.clear(); compute(); save(); rebuild(); all();
+  const s = from.pop(); if (!s) return; to.push(now); const at = st.p.at, role = st.p.role; st.p = JSON.parse(s) as Project; now = s; selPart = -1; if (role !== st.p.role) sel = 0; reframe(at); if (!st.p.nodes.some(n => n.id === sel)) sel = 0; anchor = null; msg = null; bad.clear(); compute(); save(); rebuild(); all();
 }
 const undoMarks = () => { ($('btn-undo') as HTMLButtonElement).disabled = !past.length; ($('btn-redo') as HTMLButtonElement).disabled = !future.length; };
 const say = (cls: string, txt: string) => { msg = { cls, txt }; status(); };
 
-function errText(): string {
-  for (const v of bad.values()) return v;
-  if (!r.err) return ''; const E: Record<string, string> = {
+function errText(r1 = r): string {
+  if (r1 === r) for (const v of bad.values()) return v;
+  if (!r1.err) return ''; const E: Record<string, string> = {
     empty: L('Мережа порожня. Натисніть «Малювати» і поведіть трасу від вентилятора.', 'The network is empty. Press "Draw" and lead a route from the fan.'),
     noflow: L('Задайте витрату хоча б на одній стороні: кінці з нулем беруть решту балансу, але рахувати її немає від чого.', 'Set the flows on at least one side: ends with zero take the rest of the balance, but there is nothing to take it from.'),
     negflow: L('Кінцю з нульовою витратою нічого не лишається: задані на його стороні витрати більші за баланс.', 'Nothing is left for the end with zero flow: the flows set on its side exceed the balance.'),
     over: L('Канальні вентилятори дають більше тиску, ніж бере мережа: головному вентилятору нічого не лишається. Зменште їхній тиск.', 'The duct fans give more pressure than the network takes: nothing is left for the main fan. Reduce their pressure.'),
     series: L('Ряд діаметрів або сторін порожній, або жодна висота не вкладається в обмеження.', 'The row of diameters or sides is empty, or no height fits the limit.'),
-  }; return E[r.err] ?? r.err;
+  }; return E[r1.err] ?? r1.err;
 }
 function warnText(w: Result['warns'][number]): string {
   const v = w.v ?? {}, n = v.n;
@@ -141,7 +152,7 @@ function itemHtml(i: Item): string {
   }
   return `<div class="fld"><label for="f-${i.k}">${i.label()}</label><input type="number" id="f-${i.k}" data-k="${i.k}" min="${i.min}" max="${i.max}" step="${i.step}" value="${s[i.k]}"><span class="un">${i.unit()}</span></div>`;
 }
-const EX: [ExampleId, () => string][] = [['office', () => L('Приплив, офіс', 'Office supply')], ['exhaust', () => L('Витяжка', 'Exhaust')], ['flat', () => L('Квартира', 'Flat')], ['unit', () => L('З рекуперацією', 'Heat recovery')], ['empty', () => L('Порожня', 'Empty')]];
+const EX: [ExampleId, () => string][] = [['both', () => L('Приплив і витяжка', 'Supply and exhaust')], ['office', () => L('Приплив, офіс', 'Office supply')], ['exhaust', () => L('Витяжка', 'Exhaust')], ['flat', () => L('Квартира', 'Flat')], ['unit', () => L('З рекуперацією', 'Heat recovery')], ['empty', () => L('Порожня', 'Empty')]];
 function rail(): string {
   return `<div class="sysbox"><label class="sysh" for="pname">${L('Система', 'System')}</label><input type="text" id="pname" class="txt" maxlength="80" value="${esc(st.p.name).replace(/"/g, '&quot;')}"><span class="sl">${L('Почати з прикладу', 'Start from an example')}</span><div class="seg grid2" role="group">${EX.map(([k, t]) => `<button type="button" data-ex="${k}">${t()}</button>`).join('')}</div></div>`
     + GROUPS.map(g => `<details class="grp" data-g="${g.id}"${st.open[g.id] === false ? '' : ' open'}><summary><span>${g.name()}</span></summary><div class="grp-in">${g.items.map(itemHtml).join('')}</div></details>`).join('');
@@ -158,7 +169,7 @@ function shell(): void {
     + '<div class="seg lang theme" role="group">' + (['auto', 'light', 'dark'] as Theme[]).map(v => { const n = { auto: L('Тема системи', 'System theme'), light: L('Світла тема', 'Light theme'), dark: L('Темна тема', 'Dark theme') }[v]; return `<button type="button" data-theme-set="${v}" title="${n}" aria-label="${n}" aria-pressed="${st.theme === v}">${{ auto: '◐', light: '☀', dark: '☾' }[v]}</button>`; }).join('') + '</div></nav></header>'
     + `<div class="work"><aside class="rail" id="rail" aria-label="${L('Параметри', 'Parameters')}"><div class="rhead"><b>${L('Параметри', 'Parameters')}</b><button type="button" class="rclose" id="btn-rclose">${L('Готово', 'Done')}</button></div><div class="rail-in" id="rail-in">${rail()}</div></aside>`
     + `<div class="rback" id="rback"></div><main class="main" id="main"><div class="mbar"><button type="button" class="mpar" id="btn-rail" aria-controls="rail" aria-expanded="false">☰ ${L('Параметри', 'Parameters')}</button><span class="mst" id="m-st"></span></div>`
-    + `<section class="kpis" id="kpis"></section><div class="status" id="status" role="status"></div>`
+    + `<div class="nets" id="nets"></div><section class="kpis" id="kpis"></section><div class="status" id="status" role="status"></div>`
     + `<div class="tabs" role="tablist">${TABS.map(k => `<button type="button" role="tab" data-tab="${k}" aria-selected="${st.tab === k}">${tabName(k)}</button>`).join('')}<span class="undo"><button type="button" id="btn-undo" title="${L('Скасувати', 'Undo')} (Ctrl+Z)" aria-label="${L('Скасувати', 'Undo')}">↶</button><button type="button" id="btn-redo" title="${L('Повернути', 'Redo')} (Ctrl+Y)" aria-label="${L('Повернути', 'Redo')}">↷</button></span></div><section class="pane" id="pane" role="tabpanel"></section></main></div>`;
 }
 function applyTheme(): void { const e = document.documentElement; if (st.theme === 'auto') e.removeAttribute('data-theme'); else e.setAttribute('data-theme', st.theme); }
@@ -169,15 +180,34 @@ function kpis(): void {
     + c(L('Нагнітання', 'Discharge'), num(r.pD, 0), Pa) + c(L('Всмоктування', 'Suction'), num(r.pS, 0), Pa) + c(L('Найб. швидкість', 'Top velocity'), num(r.vMax, 1), L('м/с', 'm/s'), fast ? L(`ділянка ${r.secOf.get(fast.n.id)!.no}`, `section ${r.secOf.get(fast.n.id)!.no}`) : '')
     + c(L('Нев’язка', 'Imbalance'), num(r.imbalance, 0), '%', r.dampers.length ? `${st.p.sys.bal === 'orifice' ? L('діафрагм', 'orifices') : L('заслінок', 'dampers')}: ${r.dampers.length}` : '') + c(L('Потужність', 'Power'), num(r.power + r.pParts, 0), L('Вт', 'W'), `SFP ${r.sfpClass}`) + c(L('Площа металу', 'Duct surface'), num(r.area, 1), L('м²', 'm²'), `${num(r.pieces.reduce((a, p) => a + p.Lf, 0), 1)} ${L('м', 'm')}`);
 }
+/** switch between the supply and the exhaust network */
+function netBar(): void {
+  const e = $('nets'), t = st.p.twin; e.hidden = !t; if (!t || !r2) { e.innerHTML = ''; return; }
+  const both: [Net, Result, boolean][] = st.p.role === 'sup' ? [[st.p, r, true], [t, r2, false]] : [[t, r2, false], [st.p, r, true]], [A, B] = both.map(x => x[1]), k = !A.err && !B.err ? (A.qFan - B.qFan) / Math.max(A.qFan, B.qFan) * 100 : NaN;
+  e.innerHTML = `<div class="seg" role="group" aria-label="${L('Мережа', 'Network')}">${both.map(([n, x, on]) => `<button type="button" data-net="${on ? 0 : 1}" aria-pressed="${on}"><b>${netName(n.role)}</b> ${x.err ? '!' : `<small>${num(x.qFan, 0)} ${L('м³/год', 'm³/h')}, ${num(x.pFan, 0)} ${L('Па', 'Pa')}</small>`}</button>`).join('')}</div>`
+    + (Number.isFinite(k) ? `<span class="ro">${Math.abs(k) < 0.5 ? L('витрати рівні', 'equal flows') : k > 0 ? L(`приплив більший на ${num(k, 0)} %`, `supply larger by ${num(k, 0)} %`) : L(`витяжка більша на ${num(-k, 0)} %`, `exhaust larger by ${num(-k, 0)} %`)}${pair ? L(`, рекуперація ${num(pair.heat / 1000, 1)} кВт`, `, heat recovery ${num(pair.heat / 1000, 1)} kW`) : ''}</span>` : '');
+}
+/** opens the other network; the picture stays where it is */
+function swap(): void {
+  const t = st.p.twin; if (!t) return; const { sys, nodes, role, at, name } = st.p; st.p = { ...t, name, twin: { sys, nodes, role, at } }; reframe(at);
+  sel = 0; selPart = -1; anchor = null; putting = ''; endSel = 0; typed = ''; msg = null; bad.clear(); now = snap(); compute(); save(); rebuild(); all();
+}
+/** keeps the picture in place when the fan of the open network is not where the former one was */
+function reframe(old: Pt): void { const a = st.p.at, d = project({ ...cam, x: 0, y: 0 }, { x: a.x - old.x, y: a.y - old.y, z: a.z - old.z }); cam = { ...cam, x: cam.x + d.x, y: cam.y + d.y }; }
+/** the other network in the frame of the open one */
+function farOf(n: Net, t: Net | null, x: Result | null): Far | null { if (!t || !x) return null; const d = { x: t.at.x - n.at.x, y: t.at.y - n.at.y, z: t.at.z - n.at.z }; return { nodes: t.nodes.map(k => ({ ...k, x: k.x + d.x, y: k.y + d.y, z: k.z + d.z })), r: x, o: d, role: t.role }; }
+const extent = (n: Net, f: Far | null): Pt[] => [...n.nodes, ...(f ? [f.o, ...f.nodes] : [])];
+const view = (w: number, h: number, az: number, el: number): Cam => fit(extent(st.p, farOf(st.p, st.p.twin, r2)), w, h, az, el);
+const iceText = (pair: PairRes) => L(`Рекуператор: пластини охолоджуються до ${num(pair.wall, 0)} °C, конденсат замерзає. Потрібен захист від обмерзання, наприклад нагрів припливу до ${num(pair.safe, 0)} °C перед рекуператором.`, `Heat recovery: the plates cool down to ${num(pair.wall, 0)} °C and the condensate freezes. Frost protection is needed, for example preheating of the supply air to ${num(pair.safe, 0)} °C before the unit.`);
 function status(): void {
-  const el = $('status'), m = $('m-st'), e = errText(), w = r.err ? [] : r.warns, cls = e ? 'err' : msg ? msg.cls : w.length ? 'warn' : 'ok';
-  const head = e || msg?.txt || (w.length ? L('Розраховано, є зауваження', 'Calculated, with remarks') : L('Розраховано', 'Calculated'));
+  const el = $('status'), m = $('m-st'), e = errText(), w = r.err ? [] : r.warns, t = st.p.twin && r2 ? r2 : null, tn = t ? netName(st.p.twin!.role) : '', far: [string, number][] = !t || e ? [] : t.err ? [[`${tn}: ${errText(t)}`, 0]] : t.warns.map((x): [string, number] => [`${tn}: ${warnText(x)}`, x.id ?? 0]), ice = pair?.ice && !e ? [iceText(pair)] : [], count = w.length + far.length + ice.length, cls = e ? 'err' : msg ? msg.cls : count ? 'warn' : 'ok';
+  const head = e || msg?.txt || (count ? L('Розраховано, є зауваження', 'Calculated, with remarks') : L('Розраховано', 'Calculated'));
   el.className = 'status ' + cls; m.className = 'mst ' + cls; m.textContent = e ? '!' : '✓';
-  el.innerHTML = `<div class="sth"><span>${esc(head)}</span></div>` + (w.length && !e ? `<ul class="stl">${w.slice(0, 12).map(x => `<li>${x.id ? `<button type="button" class="link" data-pick="${x.id}">${esc(warnText(x))}</button>` : esc(warnText(x))}</li>`).join('')}</ul>` : '');
+  el.innerHTML = `<div class="sth"><span>${esc(head)}</span></div>` + (count && !e ? `<ul class="stl">${ice.map(x => `<li>${esc(x)}</li>`).join('')}${w.slice(0, 12).map(x => `<li>${x.id ? `<button type="button" class="link" data-pick="${x.id}">${esc(warnText(x))}</button>` : esc(warnText(x))}</li>`).join('')}${far.slice(0, 6).map(([x, id]) => `<li><button type="button" class="link" data-net="1" data-pick="${id}">${esc(x)}</button></li>`).join('')}</ul>` : '');
 }
 const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 function rgb(v: string): [number, number, number] { const c = document.createElement('canvas').getContext('2d')!; c.fillStyle = css(v) || '#888'; const h = c.fillStyle as string; return [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)) as [number, number, number]; }
-const paint = (): Paint => ({ ink: rgb('--ink'), panel: rgb('--panel'), D: rgb('--lp'), S: rgb('--wat'), hot: rgb('--hp'), quiet: rgb('--iso') });
+const paint = (): Paint => ({ ink: rgb('--ink'), panel: rgb('--panel'), D: rgb('--lp'), S: rgb('--wat'), X: rgb('--exh'), E: rgb('--ext'), hot: rgb('--hp'), quiet: rgb('--iso') });
 
 // ---------------------------------------------------------------- scheme
 function pane(): void {
@@ -191,7 +221,7 @@ function pane(): void {
 const VN: Record<string, () => string> = { iso: () => L('Аксонометрія', 'Axonometry'), plan: () => L('План', 'Plan'), front: () => L('Спереду', 'Front'), side: () => L('Збоку', 'Side') };
 function schemeTab(p: HTMLElement): void {
   const old = document.getElementById('panel')?.scrollTop ?? 0;
-  p.innerHTML = `<div class="zbar"><button type="button" id="btn-draw" class="pri" aria-pressed="${drawing}">✎ ${L('Малювати', 'Draw')}</button><span class="seg" role="group">${Object.keys(VIEWS).map(k => `<button type="button" data-view="${k}" aria-pressed="${st.view === k}">${VN[k]()}</button>`).join('')}</span><button type="button" id="btn-left" title="${L('Повернути ліворуч', 'Turn left')}" aria-label="${L('Повернути ліворуч', 'Turn left')}">⟲</button><button type="button" id="btn-right" title="${L('Повернути праворуч', 'Turn right')}" aria-label="${L('Повернути праворуч', 'Turn right')}">⟳</button><button type="button" id="btn-minus" aria-label="${L('Віддалити', 'Zoom out')}">−</button><button type="button" id="btn-plus" aria-label="${L('Наблизити', 'Zoom in')}">+</button><button type="button" id="btn-fit">${L('Уся схема', 'Fit')}</button><label class="inl"><select id="put-sel" class="pri" aria-label="${L('Поставити компонент', 'Place a component')}"><option value="">${L('+ Компонент', '+ Component')}</option>${kindOpts(putting)}</select></label>`
+  p.innerHTML = `<div class="zbar"><button type="button" id="btn-draw" class="pri" aria-pressed="${drawing}">✎ ${L('Малювати', 'Draw')}</button><span class="seg" role="group">${Object.keys(VIEWS).map(k => `<button type="button" data-view="${k}" aria-pressed="${st.view === k}">${VN[k]()}</button>`).join('')}</span><button type="button" id="btn-left" title="${L('Повернути ліворуч', 'Turn left')}" aria-label="${L('Повернути ліворуч', 'Turn left')}">⟲</button><button type="button" id="btn-right" title="${L('Повернути праворуч', 'Turn right')}" aria-label="${L('Повернути праворуч', 'Turn right')}">⟳</button><button type="button" id="btn-minus" aria-label="${L('Віддалити', 'Zoom out')}">−</button><button type="button" id="btn-plus" aria-label="${L('Наблизити', 'Zoom in')}">+</button><button type="button" id="btn-fit">${L('Уся схема', 'Fit')}</button><label class="inl"><select id="put-sel" class="pri" aria-label="${L('Поставити компонент', 'Place a component')}"><option value="">${L('+ Компонент', '+ Component')}</option>${kindOpts(putting)}</select></label>${st.p.twin ? '' : `<button type="button" id="btn-twin">+ ${st.p.role === 'sup' ? L('Витяжна мережа', 'Exhaust network') : L('Припливна мережа', 'Supply network')}</button>`}`
     + '</div>'
     + `<div class="split"><div class="board${drawing || putting ? ' drawing' : ''}" id="board"><svg id="net" class="net"></svg>${drawing ? `<div class="dopt"><label class="inl">${L('Довжина, м', 'Length, m')} <input type="text" inputmode="decimal" id="dl" size="6" value="${typed}" placeholder="${L('мишею', 'by mouse')}"></label><label class="inl">${L('Крок', 'Step')} <select id="stepsel">${[0.05, 0.1, 0.25, 0.5, 1].map(v => opt(String(v), num(v, 2).replace(/[.,]?0+$/, ''), String(st.step))).join('')}</select></label>`
       + `<label class="inl">${L('Форма', 'Shape')} <select id="k-sh">${opt('', L('як попередній', 'as before'), kind.sh)}${opt('r', L('круглий', 'round'), kind.sh)}${opt('q', L('прямокутний', 'rectangular'), kind.sh)}</select></label>`
@@ -199,13 +229,13 @@ function schemeTab(p: HTMLElement): void {
   $('panel').scrollTop = old; picture();
 }
 function board(): { w: number; h: number } { const b = $('board').getBoundingClientRect(); return { w: Math.max(200, Math.round(b.width)), h: Math.max(200, Math.round(b.height)) }; }
-function refit(): void { const { w, h } = board(); cam = fit(st.p.nodes, w, h, cam.az, cam.el); camOk = true; }
-const limits = () => ({ vMax: Math.max(st.p.sys.vT, st.p.sys.vB, st.p.sys.vE), rMax: st.p.sys.method === 'pm' ? st.p.sys.pm : Math.max(1, ...r.pieces.map(p => p.R)) });
+function refit(): void { const { w, h } = board(); cam = view(w, h, cam.az, cam.el); camOk = true; }
+const limits = (s = st.p.sys, x = r) => ({ vMax: Math.max(s.vT, s.vB, s.vE), rMax: s.method === 'pm' ? s.pm : Math.max(1, ...x.pieces.map(p => p.R)) });
 function picture(): void {
   const e = document.getElementById('net'); if (!e) return; const { w, h } = board(); if (!camOk) refit(); const m = limits();
   e.setAttribute('viewBox', `0 0 ${w} ${h}`); e.setAttribute('width', String(w)); e.setAttribute('height', String(h));
-  e.innerHTML = draw(st.p.nodes, r, cam, w, h, { colour: r.err ? 'side' : st.colour, label: st.label, sel, part: selPart, edit: drawing, ...m }, paint());
-  $('colleg').innerHTML = r.err ? '' : st.colour === 'v' || st.colour === 'R' ? `<span class="ramp"><i></i>0 … ${num(st.colour === 'v' ? m.vMax : m.rMax, 1)} ${st.colour === 'v' ? L('м/с', 'm/s') : L('Па/м', 'Pa/m')}<b></b>${L('вище межі', 'above the limit')}</span>` : st.colour === 'side' ? `<span class="ramp"><b class="d"></b>${L('нагнітання', 'discharge')}<b class="s"></b>${L('всмоктування', 'suction')}</span>` : `<span class="ramp"><b></b>${L('шлях із найбільшими втратами', 'path with the highest loss')}</span>`;
+  e.innerHTML = draw(st.p.nodes, r, cam, w, h, { colour: r.err ? 'side' : st.colour, label: st.label, sel, part: selPart, edit: drawing, role: st.p.role, far: farOf(st.p, st.p.twin, r2), ...m }, paint());
+  $('colleg').innerHTML = r.err ? '' : st.colour === 'v' || st.colour === 'R' ? `<span class="ramp"><i></i>0 … ${num(st.colour === 'v' ? m.vMax : m.rMax, 1)} ${st.colour === 'v' ? L('м/с', 'm/s') : L('Па/м', 'Pa/m')}<b></b>${L('вище межі', 'above the limit')}</span>` : st.colour === 'side' ? `<span class="ramp">${st.p.twin || st.p.role === 'sup' ? `<b class="d"></b>${st.p.twin ? L('приплив', 'supply') : L('нагнітання', 'discharge')}<b class="s"></b>${st.p.twin ? L('зовнішнє', 'outdoor') : L('всмоктування', 'suction')}` : ''}${st.p.twin || st.p.role === 'exh' ? `<b class="e"></b>${L('витяжка', 'extract')}<b class="x"></b>${L('викид', 'exhaust')}` : ''}</span>` : `<span class="ramp"><b></b>${L('шлях із найбільшими втратами', 'path with the highest loss')}</span>`;
   tipLine(); ghosted();
 }
 function tipLine(): void {
@@ -228,18 +258,24 @@ const nf = (id: string, label: string, v: number | string, u: string, o = '') =>
 const DIRS: [string, Pt, () => string][] = [['→', { x: 1, y: 0, z: 0 }, () => L('праворуч', 'right')], ['←', { x: -1, y: 0, z: 0 }, () => L('ліворуч', 'left')], ['↗', { x: 0, y: 1, z: 0 }, () => L('від себе (на плані вгору)', 'away (up in the plan)')], ['↙', { x: 0, y: -1, z: 0 }, () => L('до себе (на плані вниз)', 'towards you (down in the plan)')], ['⤒', { x: 0, y: 0, z: 1 }, () => L('вгору', 'up')], ['⤓', { x: 0, y: 0, z: -1 }, () => L('вниз', 'down')]];
 let addLen = 2;
 const pad = (h: string) => `<div class="pad"><span class="sl">${h}</span><div class="fld"><label for="addlen">${L('Довжина', 'Length')}</label><input type="number" id="addlen" min="0.1" max="500" step="0.1" value="${addLen}"><span class="un">${L('м', 'm')}</span></div><div class="seg" role="group">${DIRS.map(([a, , n], i) => `<button type="button" data-dir="${i}" title="${n()}" aria-label="${n()}">${a}</button>`).join('')}</div></div>`;
+/** place of the fan against the other network */
+function twinPanel(): string {
+  const t = st.p.twin; if (!t) return ''; const a = st.p.at, o = t.at, v = (k: keyof Pt) => +(a[k] - o[k]).toFixed(2), M = L('м', 'm'), lim = 'min="-500" max="500" step="0.1"';
+  return `<div class="sub"><h4>${t.role === 'sup' ? L('Місце відносно вентилятора припливу', 'Place against the supply fan') : L('Місце відносно вентилятора витяжки', 'Place against the exhaust fan')}</h4>${nf('a-x', L('праворуч', 'to the right'), v('x'), M, lim)}${nf('a-y', L('від себе', 'away'), v('y'), M, lim)}${nf('a-z', L('вище', 'above'), v('z'), M, lim)}${pair ? `<button type="button" class="link" id="btn-beside">${L('Поставити рекуператори поруч', 'Put the heat recovery units side by side')}</button>` : ''}</div>`
+    + `<button type="button" class="del" id="btn-untwin">${st.p.role === 'sup' ? L('Видалити припливну мережу', 'Delete the supply network') : L('Видалити витяжну мережу', 'Delete the exhaust network')}</button>`;
+}
 function panel(): string {
   const T = new Tree(st.p.nodes), n = T.by.get(sel), kv = (a: string, b: string) => `<div><dt>${a}</dt><dd>${b}</dd></div>`, Pa = L('Па', 'Pa');
   if (!n) {
     const free = !T.root('D') || !T.root('S'), nx = !T.root('D') ? L('нагнітання', 'discharge') : L('всмоктування', 'suction');
-    return `<h3>${L('Вентилятор', 'Fan')}</h3><p class="ro">${L('Натисніть на повітровід, щоб змінити його.', 'Click a duct to change it.')}</p>` + (r.err ? '' : `<dl class="kvl">${kv(L('Витрата', 'Flow'), `${num(r.qFan, 0)} ${L('м³/год', 'm³/h')}`)}${kv(L('Повний тиск', 'Total pressure'), `${num(r.pFan, 0)} ${Pa}`)}</dl>`) + (free ? pad(L(`Почати ${nx}`, `Start the ${nx} side`)) : '');
+    return `<h3>${L('Вентилятор', 'Fan')}</h3><p class="ro">${L('Натисніть на повітровід, щоб змінити його.', 'Click a duct to change it.')}</p>` + (r.err ? '' : `<dl class="kvl">${kv(L('Витрата', 'Flow'), `${num(r.qFan, 0)} ${L('м³/год', 'm³/h')}`)}${kv(L('Повний тиск', 'Total pressure'), `${num(r.pFan, 0)} ${Pa}`)}</dl>`) + (free ? pad(L(`Почати ${nx}`, `Start the ${nx} side`)) : '') + twinPanel();
   }
   const p = r.err ? null : r.by.get(n.id)!, sec = r.secOf.get(n.id), leaf = !T.ch(n.id).length, inl = T.ch(n.up), s = st.p.sys, sh = n.sh === 'auto' ? s.shape : n.sh, dm = p?.dims, up = T.by.get(n.up);
   const bent = !!up && inl.length === 1 && (p ? p.fit === 'bend' : false);
   let h = `<h3>${sec ? L(`Ділянка ${sec.no}`, `Section ${sec.no}`) : L('Повітровід', 'Duct')}${sec && sec.pieces.length > 1 ? `<small> · ${L('відрізок', 'part')} ${sec.pieces.findIndex(q => q.n.id === n.id) + 1} ${L('з', 'of')} ${sec.pieces.length}</small>` : ''}</h3>`;
   if (p) h += `<dl class="kvl">${kv('Q', `${num(p.q, 0)} ${L('м³/год', 'm³/h')}`)}${kv('v', `${num(p.v, 2)} ${L('м/с', 'm/s')}`)}${kv('R', `${num(p.R, 2)} ${L('Па/м', 'Pa/m')}`)}${kv(L('Втрати відрізка', 'Loss of this part'), `${num(p.dp, 1)} ${Pa}`)}</dl>`;
   // an open component stands first, otherwise the list comes after the duct itself
-  const comps = `<div class="sub"><h4>${L('Компоненти', 'Components')}</h4>${cards(n.items, selPart, T.len(n), i => r.parts.find(x => x.n.id === n.id && x.i === i))}<select id="it-add" aria-label="${L('Додати компонент', 'Add a component')}"><option value="">${L('+ додати компонент', '+ add a component')}</option>${kindOpts('')}</select></div>`;
+  const comps = `<div class="sub"><h4>${L('Компоненти', 'Components')}</h4>${cards(n.items, selPart, T.len(n), i => r.parts.find(x => x.n.id === n.id && x.i === i), st.p.twin ? { role: st.p.twin.role, pair } : null)}<select id="it-add" aria-label="${L('Додати компонент', 'Add a component')}"><option value="">${L('+ додати компонент', '+ add a component')}</option>${kindOpts('')}</select></div>`;
   if (selPart >= 0) h += comps;
   if (leaf && n.term) {
     const e = n.term; h += `<div class="sub"><h4>${n.side === 'D' ? L('Випуск', 'Outlet') : L('Забір', 'Inlet')}</h4><input type="text" class="txt" id="t-name" maxlength="60" placeholder="${esc(endName({ r }, n))}" aria-label="${L('Назва', 'Name')}" value="${esc(e.name).replace(/"/g, '&quot;')}">${nf('t-q', L('Витрата (0 — решта балансу)', 'Flow (0 = rest of the balance)'), e.q, L('м³/год', 'm³/h'), 'min="0" max="500000" step="10"')}`
@@ -275,17 +311,21 @@ async function give(ext: string, data: Uint8Array | string, mime: string): Promi
 function report(): void {
   if (r.err) { say('err', errText()); return; }
   let e = document.getElementById('print'); if (!e) { e = document.createElement('div'); e.id = 'print'; document.body.appendChild(e); }
-  const c = ctx(), R = live(), s = st.p.sys, w = 1000, h = 560, keep = cam, v = VIEWS[st.view] ?? VIEWS.iso, C = fit(st.p.nodes, w, h, cam.az ?? v[0], cam.el ?? v[1]), dark = document.documentElement.getAttribute('data-theme');
+  const list = ctx().all.filter(x => !x.r.err), two = list.length > 1, w = 1000, h = two ? 500 : 560, v = VIEWS[st.view] ?? VIEWS.iso, dark = document.documentElement.getAttribute('data-theme');
   document.documentElement.setAttribute('data-theme', 'light'); plotSize.w = 900; plotSize.h = 380;
-  const pic = draw(st.p.nodes, r, C, w, h, { colour: 'side', label: st.label === 'no' ? 'size' : st.label, sel: -1, part: -1, edit: false, ...limits() }, paint());
-  e.innerHTML = `<h1>${esc(st.p.name || L('Мережа повітроводів', 'Duct network'))}</h1><p>${new Date().toLocaleDateString(st.lang === 'uk' ? 'uk-UA' : 'en-GB')} · Duct Calculation tool ${__APP_VERSION__}</p><p>${L('Витрата', 'Flow')} <b>${num(r.qFan, 0)} ${L('м³/год', 'm³/h')}</b> · ${L('повний тиск вентилятора', 'fan total pressure')} <b>${num(r.pFan, 0)} ${L('Па', 'Pa')}</b> · ${L('потужність', 'power')} ${num(r.power + r.pParts, 0)} ${L('Вт', 'W')} · SFP ${r.sfpClass} · ${L('повітря', 'air')} ${num(r.tOut, 0)} / ${num(s.tS, 0)} °C · ${matName(s.mat).toLowerCase()} · ${L('клас щільності', 'tightness class')} ${s.leak === 'no' ? '—' : s.leak}</p><svg class="net" viewBox="0 0 ${w} ${h}">${pic}</svg>`
-    + r.warns.map(x => `<p class="foot conf">${esc(warnText(x))}</p>`).join('') + secTab(c) + balTab(c, R) + fanTab(c, R, false) + pressTab({ ...c, end: 0 }, false) + (r.pieces.some(p => p.ins || p.cond) ? heatTab(c) : '') + specTab(c);
-  cam = keep; const done = () => { if (dark) document.documentElement.setAttribute('data-theme', dark); else document.documentElement.removeAttribute('data-theme'); window.removeEventListener('afterprint', done); };
+  const part = (c: Ctx): string => {
+    const x = c.r, mine = x === r, n: Net = mine ? st.p : st.p.twin!, o = mine ? st.p.twin : st.p, R = mine ? live() : farLive(c), far = farOf(n, o, o && (mine ? r2 : r)), s = c.sys;
+    const pic = draw(n.nodes, x, fit(extent(n, far), w, h, cam.az ?? v[0], cam.el ?? v[1]), w, h, { colour: 'side', label: st.label === 'no' ? 'size' : st.label, sel: -1, part: -1, edit: false, role: n.role, far, ...limits(s, x) }, paint());
+    return (two ? `<h2${c === list[0] ? ' class="first"' : ''}>${n.role === 'sup' ? L('Припливна мережа', 'Supply network') : L('Витяжна мережа', 'Exhaust network')}</h2>` : '') + `<p>${L('Витрата', 'Flow')} <b>${num(x.qFan, 0)} ${L('м³/год', 'm³/h')}</b> · ${L('повний тиск вентилятора', 'fan total pressure')} <b>${num(x.pFan, 0)} ${L('Па', 'Pa')}</b> · ${L('потужність', 'power')} ${num(x.power + x.pParts, 0)} ${L('Вт', 'W')} · SFP ${x.sfpClass} · ${L('повітря', 'air')} ${num(x.tOut, 0)} / ${num(s.tS, 0)} °C · ${matName(s.mat).toLowerCase()} · ${L('клас щільності', 'tightness class')} ${s.leak === 'no' ? '—' : s.leak}</p><svg class="net" viewBox="0 0 ${w} ${h}">${pic}</svg>`
+      + x.warns.map(k => `<p class="foot conf">${esc(warnText(k))}</p>`).join('') + secTab(c) + balTab(c, R) + fanTab(c, R, false) + pressTab({ ...c, end: 0 }, false) + (c.pair || x.pieces.some(p => p.ins || p.cond) ? heatTab(c === list[0] ? c : { ...c, pair: null }) : '');
+  };
+  e.innerHTML = `<h1>${esc(st.p.name || L('Мережа повітроводів', 'Duct network'))}</h1><p>${new Date().toLocaleDateString(st.lang === 'uk' ? 'uk-UA' : 'en-GB')} · Duct Calculation tool ${__APP_VERSION__}</p>` + (pair?.ice ? `<p class="foot conf">${esc(iceText(pair))}</p>` : '') + list.map(part).join('') + specTab(list[0]);
+  const done = () => { if (dark) document.documentElement.setAttribute('data-theme', dark); else document.documentElement.removeAttribute('data-theme'); window.removeEventListener('afterprint', done); };
   window.addEventListener('afterprint', done); window.print(); if (!('onafterprint' in window)) done();
 }
 
 // ---------------------------------------------------------------- events
-function all(): void { kpis(); status(); pane(); undoMarks(); }
+function all(): void { kpis(); netBar(); status(); pane(); undoMarks(); }
 function tabMarks(): void { document.querySelectorAll<HTMLElement>('.tabs [data-tab]').forEach(x => x.setAttribute('aria-selected', String(x.dataset.tab === st.tab))); }
 function railOpen(on: boolean): void { document.body.classList.toggle('rail-on', on); $('btn-rail').setAttribute('aria-expanded', String(on)); }
 function menuOpen(on: boolean): void { $('menu').classList.toggle('open', on); $('btn-more').setAttribute('aria-expanded', String(on)); }
@@ -303,14 +343,18 @@ function click(b: HTMLElement): void {
     case 'btn-draw': putting = ''; drawing = !drawing; anchor = drawing && !st.p.nodes.length ? 0 : null; typed = ''; msg = null; status(); pane(); return;
     case 'btn-left': turn(-15); return; case 'btn-right': turn(15); return; case 'btn-plus': zoom(1.25); return; case 'btn-minus': zoom(0.8); return; case 'btn-fit': refit(); picture(); return;
     case 'btn-del': if (n) { selPart = -1; remove(st.p.nodes, n.id); sel = st.p.nodes.some(m => m.id === n.up) ? n.up : 0; anchor = null; changed(); } return;
+    case 'btn-twin': { const t = mate(st.p, st.p.role === 'sup' ? { room: L('Витяжна решітка', 'Exhaust grille'), out: L('Викид', 'Outlet') } : { room: L('Дифузор', 'Diffuser'), out: L('Зовнішня решітка', 'Outdoor louvre') }); st.p.twin = t; changed(); swap(); refit(); picture(); return; }
+    case 'btn-untwin': { const t = st.p.twin, at = st.p.at; if (!t) return; st.p = { ...t, name: st.p.name, twin: null }; reframe(at); sel = 0; selPart = -1; anchor = null; bad.clear(); changed({ rail: true }); return; }
+    case 'btn-beside': { const t = st.p.twin, at = t && beside(st.p, t), old = st.p.at; if (at) { st.p.at = { x: +at.x.toFixed(3), y: +at.y.toFixed(3), z: +at.z.toFixed(3) }; reframe(old); changed(); } return; }
     case 't-all': if (n?.term) { for (const m of st.p.nodes) if (m.term && m.side === n.side) { m.term.kind = n.term.kind; m.term.v = n.term.v; } changed(); } return;
     case 'btn-addpt': { const l = s.pts[s.pts.length - 1]; s.pts.push({ q: Math.round((l?.q ?? 0) * 1.2) + 100, p: Math.round((l?.p ?? 100) * 0.7) }); changed(); return; }
     case 'btn-save': void give('json', JSON.stringify({ tool: 'Duct Calculation tool', version: __APP_VERSION__, ...st.p }, null, 1), 'application/json'); return;
     case 'btn-open': ($('file') as HTMLInputElement).click(); return;
-    case 'btn-xlsx': if (r.err) say('err', errText()); else void give('xlsx', buildXlsx(sheets(ctx(), live())), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); return;
-    case 'btn-dxf': if (r.err) say('err', errText()); else void give('dxf', dxf(st.p.nodes, r), 'application/dxf'); return;
+    case 'btn-xlsx': if (r.err) say('err', errText()); else void give('xlsx', buildXlsx(sheets(ctx().all.filter(x => !x.r.err).map(c => ({ c, R: c.r === r ? live() : farLive(c) })))), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); return;
+    case 'btn-dxf': if (r.err) say('err', errText()); else void give('dxf', dxf(ctx().all.filter(x => !x.r.err).map(c => { const n = c.r === r ? st.p : st.p.twin!; return { nodes: n.nodes.map(k => ({ ...k, x: k.x + n.at.x, y: k.y + n.at.y, z: k.z + n.at.z })), r: c.r, role: n.role, o: n.at }; })), 'application/dxf'); return;
     case 'btn-print': report(); return;
   }
+  if (d.net) { if (+d.net) { const id = d.pick; swap(); if (id) choose(+id, true); } return; }
   if (d.ex) { open(example(d.ex as ExampleId, L)); railOpen(false); if (st.tab !== 'scheme') { st.tab = 'scheme'; tabMarks(); pane(); } }
   else if (d.preset) { [s.vT, s.vB, s.vE] = PRESETS[+d.preset].v; for (const k of ['vT', 'vB', 'vE']) bad.delete(k); changed({ rail: true }); }
   else if (d.seg) { (s as unknown as Record<string, string>)[d.seg] = d.val!; if (d.seg === 'curve' && d.val === 'own' && JSON.stringify(s.pts) === JSON.stringify(SYS.pts) && !r.err) s.pts = [0, 0.5, 1, 1.4].map((x, i) => ({ q: Math.round(r.qFan * x / 10) * 10, p: Math.round(r.pFan * [1.28, 1.3, 1, 0.46][i] / 5) * 5 })); changed({ rail: true }); }
@@ -347,6 +391,7 @@ function change(el: HTMLInputElement & HTMLSelectElement): void {
   if (el.id === 'k-sh' || el.id === 'k-mat') { if (el.id === 'k-sh') kind.sh = el.value as typeof kind.sh; else kind.mat = el.value; el.blur(); return; } if (el.id === 'stepsel') { st.step = +el.value; save(); return; } if (el.id === 'end-sel') { endSel = +el.value; pane(); return; }
   if (el.id === 'put-sel') { putting = el.value; if (putting) { drawing = false; anchor = null; } el.blur(); if (putting && !st.p.nodes.length) { putting = ''; say('warn', L('Спершу намалюйте повітровід.', 'Draw a duct first.')); } pane(); return; }
   if (el.id === 'addlen') { check(el, 'panel', 0.05, 1000, L('Довжина', 'Length'), v => { addLen = v; }); status(); return; }
+  if (/^a-[xyz]$/.test(el.id)) { const t = st.p.twin, k = el.id[2] as keyof Pt, old = { ...st.p.at }; if (t) num1(-500, 500, el.labels?.[0]?.textContent ?? '', v => { st.p.at[k] = +(t.at[k] + v).toFixed(3); reframe(old); }); return; }
   if (el.id === 'dl' || !n) return;
   const T = (): Term => n.term!;
   switch (el.id) {
@@ -366,6 +411,7 @@ function change(el: HTMLInputElement & HTMLSelectElement): void {
         case 'name': e.name = el.value.trim(); changed(); break;
         case 'mode': if (el.value !== e.mode) { e.mode = el.value as Comp['mode']; e.v = e.mode === 'dp' ? 20 : e.mode === 'deg' ? 0 : 1; e.qn = 0; } changed(); break;
         case 'v': set('v', 0, e.mode === 'deg' ? 70 : 5000); break; case 'eta': set('eta', e.k === 'fan' ? 1 : 0, 100); break; case 'tx': set('tx', -60, 200); break; case 'len': set('len', 0, 10000); break;
+        case 'lk': e.lk = el.value === '1'; changed(); break;
         case 'qn': if (el.value === '') { bad.delete('panel'); e.qn = 0; changed(); } else set('qn', 0, 500000); break;
         case 'at': num1(0, Math.ceil(len * 100) / 100, el.labels?.[0]?.textContent ?? '', v => { e.at = Math.min(1, v / len); }); break;
       }
@@ -374,10 +420,16 @@ function change(el: HTMLInputElement & HTMLSelectElement): void {
 }
 function pointer(): void {
   const at = (e: { clientX: number; clientY: number }): P2 => { const b = $('board').getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; }, pts = new Map<number, P2>();
-  let start: P2 | null = null, cam0 = cam, moved = false, gap = 0, orbit = false, hit = -1, grip = -1;
+  let start: P2 | null = null, cam0 = cam, moved = false, gap = 0, orbit = false, hit = -1, grip = -1, other = false;
+  /** piece of the open network within reach of the pointer, -1 if none: ends are easy to miss, and the other network may lie over them */
+  const nearest = (p: P2): number => {
+    const T = new Tree(st.p.nodes); let id = -1, m = 14;
+    for (const n of st.p.nodes) { const a = project(cam, T.at(n.up)), b = project(cam, n), k = Math.max(0, Math.min(1, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / ((b.x - a.x) ** 2 + (b.y - a.y) ** 2 || 1))), d = Math.hypot(p.x - a.x - k * (b.x - a.x), p.y - a.y - k * (b.y - a.y)); if (d < m) { m = d; id = n.id; } }
+    return id;
+  };
   const inside = (e: Event) => !!(e.target as Element).closest?.('#net');
   document.addEventListener('pointerdown', e => {
-    if (!inside(e)) return; const p = at(e); pts.set(e.pointerId, p); start = p; cam0 = cam; moved = false; gap = 0; orbit = e.button === 2 || e.altKey; const h = (e.target as Element).closest<SVGElement>('[data-id]'); hit = h ? +h.dataset.id! : -1; grip = h?.dataset.part ? +h.dataset.part : -1;
+    if (!inside(e)) return; const p = at(e); pts.set(e.pointerId, p); start = p; cam0 = cam; moved = false; gap = 0; orbit = e.button === 2 || e.altKey; const h = (e.target as Element).closest<SVGElement>('[data-id]'); hit = h ? +h.dataset.id! : -1; grip = h?.dataset.part ? +h.dataset.part : -1; other = !!h?.dataset.net; if (other) grip = -1; if ((drawing || putting) && (other || !h)) hit = nearest(p);
     $('net').setPointerCapture(e.pointerId);
   });
   document.addEventListener('pointermove', e => {
@@ -388,7 +440,7 @@ function pointer(): void {
       const dx = p.x - start.x, dy = p.y - start.y; if (!moved && Math.hypot(dx, dy) < (e.pointerType === 'touch' ? 9 : 4)) return; moved = true;
       // a component is dragged along its duct
       if (grip >= 0 && !drawing && !putting && !orbit) { const T = new Tree(st.p.nodes), n = T.by.get(hit); if (n) { n.items[grip].at = along(cam, T, n, p, st.step) / T.len(n); if (sel !== hit || selPart !== grip) { sel = hit; selPart = grip; } picture(); } return; }
-      if (orbit) { const { w, h } = board(); st.view = ''; cam = fit(st.p.nodes, w, h, cam0.az + dx * 0.4, Math.max(0, Math.min(90, cam0.el + dy * 0.4))); } else cam = { ...cam0, x: cam0.x + dx, y: cam0.y + dy };
+      if (orbit) { const { w, h } = board(); st.view = ''; cam = view(w, h, cam0.az + dx * 0.4, Math.max(0, Math.min(90, cam0.el + dy * 0.4))); } else cam = { ...cam0, x: cam0.x + dx, y: cam0.y + dy };
       picture(); return;
     }
     if (drawing && inside(e)) { mouse = p; ghosted(); }
@@ -397,7 +449,7 @@ function pointer(): void {
     if (!pts.delete(e.pointerId)) return; if (pts.size) { start = null; return; } const was = moved; start = null; if (orbit && was) { pane(); return; } if (was && grip >= 0 && !drawing && !putting) { changed(); return; } if (was || !ok || orbit) return;
     const p = at(e);
     if (putting) { const T = new Tree(st.p.nodes), n = T.by.get(hit); if (n) { const k = putting; putting = ''; putPart(n, k, along(cam, T, n, p, st.step) / T.len(n)); } return; }
-    if (!drawing) { if (hit >= 0) choose(hit, false, grip); return; }
+    if (!drawing) { if (hit >= 0) { if (other) swap(); choose(hit, false, grip); } return; }
     if (anchor !== null) { mouse = p; const a = project(cam, new Tree(st.p.nodes).at(anchor)); if (Math.hypot(p.x - a.x, p.y - a.y) < 10) return; commit(); return; }
     if (hit < 0) return;
     const T = new Tree(st.p.nodes), n = T.by.get(hit);
