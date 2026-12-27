@@ -10,6 +10,7 @@ Calculation of air duct networks as one HTML page: it runs in the browser with n
 - **Sizes.** Round or rectangular, by velocity or by Pa/m, from a list of standard sizes; any section can be fixed by hand.
 - **Losses.** Friction (Colebrook–White) and local losses per section, critical path, total and static pressure along the path.
 - **Components in the ducts.** Dampers, shut-off, fire and check valves, flow controllers, heat recovery, water and electric heaters, coolers, filters, duct fans, silencers, flexible connectors. They are placed by a click and dragged along the duct; each has its own loss, length and duty, a symbol on the scheme and a row in the bill of quantities. The air temperature, density and velocity change behind heat recovery, heaters, coolers and fans.
+- **Supply and exhaust.** A project holds one or two networks, each with its own fan, in one scheme. Their heat recovery units are linked: temperatures, real efficiency at unequal flows, heat, condensate and a frost warning; quantities, Excel, DXF and print cover both.
 - **Balancing.** Dampers or orifice plates at the junctions, or balancing by sizes; blade angle and orifice diameter.
 - **Fan.** Required pressure, typical or own curve, operating point, power, SFP, and the real flows at every end with and without balancing.
 - **Leakage** by tightness class A–D, **heat** gain or loss and condensation, **bill of quantities** with sheet area and mass.
@@ -17,8 +18,8 @@ Calculation of air duct networks as one HTML page: it runs in the browser with n
 
 ## Limits
 
-- One fan, a network without loops, one duct on each side of the fan.
-- The second stream of a heat recovery unit is given by its temperature and is not calculated as a network of its own.
+- One fan per network, at most one supply and one exhaust network, no loops, one duct on each side of a fan.
+- Heat recovery: one linked pair per project; leakage between the streams, moisture recovery and the gain from condensation are not counted; the frost limit is an estimate for plate units.
 - Duct fans use a typical curve through one catalogue point.
 - Losses of grilles, filters, coils and other components are input data: the starting values must be replaced with catalogue values.
 - Coefficients of adjacent fittings are added without their mutual influence. Noise is not calculated.

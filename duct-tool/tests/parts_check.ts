@@ -57,7 +57,7 @@ const duct = (side: 'D' | 'S', ...it: ReturnType<typeof part>[]) => { const n: N
   at(b).items = [part('fan', { v: 40, qn: 300, len: 0 })]; const s: Sys = { ...SYS }, r = solve(s, n), O = new Plant(s, n, r, false), o = O.point(curveOf(s, r))!, q = O.m.flows(o.qe), dp = O.m.losses(q), i = O.m.ix.get(a)!, j = O.m.ix.get(b)!;
   ok('the branch with the fan gets more', q[j] > 1.1 * q[i], [q[i], q[j]]); ok('both branches take the same pressure', Math.abs(dp[i] - dp[j]) < 0.05, [dp[i], dp[j]]);
   ok('design: the damper stands in it', r.dampers.length === 1 && r.dampers[0].n.id === b && Math.abs(r.dampers[0].dp - 40) < 2, r.dampers);
-  at(b).items.push(part('vav', { v: 0 })); const u = solve(s, n); ok('a flow controller takes the excess itself', u.dampers[0].own?.k === 'vav' && !spec(s, n, u).some(x => x.kind === 'damper'));
+  at(b).items.push(part('vav', { v: 0 })); const u = solve(s, n); ok('a flow controller takes the excess itself', u.dampers[0].own?.k === 'vav' && !spec([{ sys: s, nodes: n, r: u }]).some(x => x.kind === 'damper'));
 }
 // ---- the example with a unit made of components
 {

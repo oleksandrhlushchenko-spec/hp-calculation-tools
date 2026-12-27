@@ -2,9 +2,11 @@
 import { SYS, type Sys } from './calc';
 import { part } from './parts';
 import { add, setRun, type Item, type Node, type Pt, type Term } from './net';
+import { beside, type Net, type Role } from './pair';
 
-export interface Project { sys: Sys; nodes: Node[]; name: string }
-export type ExampleId = 'office' | 'exhaust' | 'flat' | 'unit' | 'empty';
+/** the open network and, if there is one, the other network of the building */
+export interface Project extends Net { name: string; twin: Net | null }
+export type ExampleId = 'office' | 'exhaust' | 'flat' | 'unit' | 'both' | 'empty';
 const X: Pt = { x: 1, y: 0, z: 0 }, Xm: Pt = { x: -1, y: 0, z: 0 }, Y: Pt = { x: 0, y: 1, z: 0 }, Ym: Pt = { x: 0, y: -1, z: 0 }, Z: Pt = { x: 0, y: 0, z: 1 }, Zm: Pt = { x: 0, y: 0, z: -1 };
 type Lng = (uk: string, en: string) => string;
 
@@ -13,6 +15,18 @@ export function example(id: ExampleId, L: Lng): Project {
   const put = (from: number, dir: Pt, len: number, term?: Partial<Term>, side?: 'D' | 'S') => { const k = add(nodes, from, dir, len, side, term); if (!k) throw new Error('example ' + id); return k; };
   const at = (k: number) => nodes.find(n => n.id === k)!;
   const items = (k: number, ...v: Item[]) => { at(k).items.push(...v); };
+  const one = (role: Role = 'sup') => ({ sys, nodes, role, at: { x: 0, y: 0, z: 0 }, twin: null });
+  if (id === 'both') {
+    // the supply unit of the example 'unit' and an exhaust network that gives its heat away in the same recovery unit
+    const p = example('unit', L), g = L('Витяжна решітка', 'Exhaust grille');
+    Object.assign(sys, { shape: 'q', hmax: 300, tLink: 'suc', tS: 21, rhS: 40, vT: 6, vB: 5, vE: 3 });
+    let k = put(0, X, 6, { name: g, q: 275, kind: 'dp', v: 20 }, 'S'); items(k, part('recup', { v: 140, at: 0.3 }), part('filter', { v: 60, at: 0.55 }), part('silencer', { v: 20, at: 0.8 })); k = put(k, Z, 1.2);
+    [[Y, 2], [Ym, 2.5], [Y, 2.5]].forEach(([d, l], i) => { const nx = put(k, X, 3), b = put(k, d as Pt, l as number, { name: `${g} ${i + 1}`, q: 275, kind: 'dp', v: 20 }); setRun(nodes, b, { sh: 'r' }); items(b, part('fire', { at: 0.6 })); k = nx; });
+    setRun(nodes, 1, { ins: 50 }); at(k).brk = true; at(k).term!.name = g + ' 4'; setRun(nodes, k, { sh: 'r' });
+    const o = put(0, Xm, 1.5, { name: L('Викид над дахом', 'Roof outlet'), q: 0, kind: 'z', v: 1.3 }, 'D'), t = put(o, Z, 3); setRun(nodes, o, { ins: 50 }); items(t, part('check', { at: 0.4 }));
+    const twin: Net = { sys, nodes, role: 'exh', at: { x: 0, y: 0, z: 0 } }; twin.at = beside(twin, p)!;
+    return { ...p, twin, name: L('Приплив і витяжка 1200 / 1100 м³/год', 'Supply and exhaust, 1200 / 1100 m³/h') };
+  }
   if (id === 'office') {
     // supply unit: rectangular trunk under the ceiling, eight diffusers, outdoor air through a louvre
     sys.shape = 'q'; sys.hmax = 300; sys.ahu = 250; sys.tD = 18; sys.tS = -22; sys.rhD = 30; sys.rhS = 85; sys.tA = 20; sys.rhA = 50; sys.vT = 6; sys.vB = 4; sys.vE = 3;
@@ -27,7 +41,7 @@ export function example(id: ExampleId, L: Lng): Project {
     }
     const a = put(0, Xm, 1.5, { name: L('Зовнішня решітка', 'Outdoor louvre'), q: 0, kind: 'dp', v: 30 }, 'S'); items(a, part('damper', { mode: 'z', v: 0.3, len: 0 })); const b = put(a, Z, 1.5), c = put(b, Xm, 1.5); void c;
     setRun(nodes, a, { ins: 50 });
-    return { sys, nodes, name: L('Приплив, офіс 2800 м³/год', 'Office supply, 2800 m³/h') };
+    return { ...one(), name: L('Приплив, офіс 2800 м³/год', 'Office supply, 2800 m³/h') };
   }
   if (id === 'exhaust') {
     // round exhaust system with a roof outlet
@@ -38,7 +52,7 @@ export function example(id: ExampleId, L: Lng): Project {
     [[Y, 3, 200], [Ym, 4, 300], [Y, 2, 150]].forEach(([d, l, q], i) => { const nx = put(k, Xm, 3); put(k, d as Pt, l as number, { name: `${g} ${i + 2}`, q: q as number, kind: 'dp', v: 20 }); k = nx; });
     k = put(k, Ym, 2);
     const o = put(0, Z, 3, { name: L('Викид над дахом', 'Roof outlet'), q: 0, kind: 'z', v: 1.3 }, 'D'); items(o, part('check', { mode: 'z', v: 1.5, len: 0 })); setRun(nodes, o, { zone: 'b' });
-    return { sys, nodes, name: L('Витяжка 850 м³/год', 'Exhaust, 850 m³/h') };
+    return { ...one('exh'), name: L('Витяжка 850 м³/год', 'Exhaust, 850 m³/h') };
   }
   if (id === 'flat') {
     // ventilation unit of a flat, plastic ducts, one supply branch per room
@@ -48,7 +62,7 @@ export function example(id: ExampleId, L: Lng): Project {
     for (const [d, l, q, name] of rooms) { const nx = put(k, X, 2.5); const e = put(k, d, l, { name, q, kind: 'dp', v: 12 }); put(e, Zm, 0.3); k = nx; }
     put(k, Zm, 0.3);
     const a = put(0, Xm, 1.2, { name: L('Повітрозабір', 'Air intake'), q: 0, kind: 'dp', v: 10 }, 'S'); items(a, part('filter', { mode: 'dp', v: 40, len: 0 })); put(a, Y, 2);
-    return { sys, nodes, name: L('Квартира 220 м³/год', 'Flat, 220 m³/h') };
+    return { ...one(), name: L('Квартира 220 м³/год', 'Flat, 220 m³/h') };
   }
   if (id === 'unit') {
     // supply unit put together from components: intake, filter, heat recovery, fan, heater; a duct fan helps the far branch
@@ -60,7 +74,7 @@ export function example(id: ExampleId, L: Lng): Project {
     at(k).brk = true; setRun(nodes, k, { sh: 'r' }); const far = put(k, X, 5), end = put(far, Y, 9); at(end).term!.name = name + ' 4'; items(far, part('fan', { v: 70, qn: 300, at: 0.35 }), part('silencer', { v: 10, len: 600, at: 0.75 })); items(end, part('filter', { v: 60, at: 0.4 }));
     const a = put(0, Xm, 6, { name: L('Зовнішня решітка', 'Outdoor louvre'), q: 0, kind: 'dp', v: 30 }, 'S');
     items(a, part('flex', { at: 0.08 }), part('recup', { v: 160, tx: 21, eta: 75, at: 0.32 }), part('filter', { v: 100, at: 0.65 }), part('damper', { at: 0.88 })); setRun(nodes, a, { ins: 50 });
-    return { sys, nodes, name: L('Приплив із рекуперацією 1200 м³/год', 'Supply with heat recovery, 1200 m³/h') };
+    return { ...one(), name: L('Приплив із рекуперацією 1200 м³/год', 'Supply with heat recovery, 1200 m³/h') };
   }
-  return { sys, nodes, name: L('Нова система', 'New system') };
+  return { ...one(), name: L('Нова система', 'New system') };
 }

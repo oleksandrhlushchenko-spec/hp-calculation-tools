@@ -1,18 +1,18 @@
 /* Layout: an instrument panel. Input rail on the left, live readings, scheme and diagrams on the right. */
 :root {
   --bg: #f1f4f6; --panel: #ffffff; --panel2: #f7f9fa; --ink: #16212b; --muted: #5a6978; --line: #d3dae1; --iso: #c3ccd5;
-  --accent: #0d6b88; --hp: #c2410c; --mp: #a8690a; --mt: #a2329b; --mt2: #5b3fd6; --lp2: #0a8a8a; --lp: #1d6cb3; --wat: #26794a; --src: #7453b6; --warn: #9a5b06; --err: #b42318; --okc: #26794a; --envfill: #e6f0f4;
+  --accent: #0d6b88; --hp: #c2410c; --mp: #a8690a; --mt: #a2329b; --mt2: #5b3fd6; --lp2: #0a8a8a; --lp: #1d6cb3; --wat: #26794a; --ext: #c99700; --exh: #8a5a2b; --src: #7453b6; --warn: #9a5b06; --err: #b42318; --okc: #26794a; --envfill: #e6f0f4;
   --sans: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #10161c; --panel: #19212a; --panel2: #202a35; --ink: #e5ebf0; --muted: #9aa8b6; --line: #2d3945; --iso: #364250;
-    --accent: #56b6d2; --hp: #f08a4b; --mp: #e0ae4a; --mt: #d77fd2; --mt2: #a593ff; --lp2: #3fc6c0; --lp: #64a9ea; --wat: #5cc08a; --src: #b59cea; --warn: #f0b354; --err: #f97066; --okc: #5cc08a; --envfill: #1c2d38; color-scheme: dark;
+    --accent: #56b6d2; --hp: #f08a4b; --mp: #e0ae4a; --mt: #d77fd2; --mt2: #a593ff; --lp2: #3fc6c0; --lp: #64a9ea; --wat: #5cc08a; --ext: #e2bd3f; --exh: #c08a55; --src: #b59cea; --warn: #f0b354; --err: #f97066; --okc: #5cc08a; --envfill: #1c2d38; color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
   --bg: #10161c; --panel: #19212a; --panel2: #202a35; --ink: #e5ebf0; --muted: #9aa8b6; --line: #2d3945; --iso: #364250;
-  --accent: #56b6d2; --hp: #f08a4b; --mp: #e0ae4a; --mt: #d77fd2; --mt2: #a593ff; --lp2: #3fc6c0; --lp: #64a9ea; --wat: #5cc08a; --src: #b59cea; --warn: #f0b354; --err: #f97066; --okc: #5cc08a; --envfill: #1c2d38; color-scheme: dark;
+  --accent: #56b6d2; --hp: #f08a4b; --mp: #e0ae4a; --mt: #d77fd2; --mt2: #a593ff; --lp2: #3fc6c0; --lp: #64a9ea; --wat: #5cc08a; --ext: #e2bd3f; --exh: #c08a55; --src: #b59cea; --warn: #f0b354; --err: #f97066; --okc: #5cc08a; --envfill: #1c2d38; color-scheme: dark;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--sans); font-variant-numeric: tabular-nums; }
@@ -321,3 +321,11 @@ table.tt thead th { vertical-align: bottom; white-space: normal; } table.tt tr.p
 .seg.grid2 button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .vopt { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 10px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
 @media (max-width: 900px) { .tipline { bottom: 56px; } .vopt .inl { gap: 4px; } .vopt select { max-width: 112px; } }
+.ramp b.e { background: var(--ext); } .ramp b.x { background: var(--exh); }
+.net .flow.xS { stroke: var(--ext); } .net .flow.xD { stroke: var(--exh); }
+.net .far { opacity: .5; } .net .pairl { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; }
+.nets { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; margin-bottom: 8px; } .nets[hidden] { display: none; } .nets .seg button { padding: 6px 14px; white-space: nowrap; } .nets .ro { margin: 0; } .nets .seg small { font-size: 12px; text-transform: none; letter-spacing: 0; }
+#print h2 { font-size: 16px; margin: 18px 0 4px; break-before: page; } #print h2.first { break-before: auto; }
+.kvl.one { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 700px) { .nets .seg { width: 100%; } .nets .seg button { white-space: normal; padding: 6px 8px; } .nets .seg button small { display: block; } }
+.board.drawing #colleg { display: none; } .board.drawing .tipline { bottom: 54px; }

@@ -12,7 +12,7 @@ export const PARTS: Record<string, Part> = {
   silencer: { g: 'mute', mode: 'dp', v: 20, len: 900 }, flex: { g: 'mute', mode: 'z', v: 0.1, len: 150 }, other: { g: 'mute', mode: 'z', v: 1, len: 200 },
 };
 /** new component of a kind with its starting values */
-export function part(k: string, o: Partial<Item> = {}): Item { const p = PARTS[k] ?? PARTS.other; return { k, name: '', mode: p.mode, v: p.v, qn: 0, len: p.len, at: 0.5, tx: p.tx ?? 0, eta: p.eta ?? 0, ...o }; }
+export function part(k: string, o: Partial<Item> = {}): Item { const p = PARTS[k] ?? PARTS.other; return { k, name: '', mode: p.mode, v: p.v, qn: 0, len: p.len, at: 0.5, tx: p.tx ?? 0, eta: p.eta ?? 0, lk: k === 'recup', ...o }; }
 /** changes the temperature of the air */
 export const treats = (e: Item) => e.k === 'recup' || e.k === 'heater' || e.k === 'eheater' || e.k === 'cooler' || e.k === 'fan';
 /** can take up the excess pressure of a branch */
@@ -33,14 +33,22 @@ export function lossOf(e: Item, f: Flow): { dp: number; g: number } {
 }
 
 export interface Air { t: number; dew: number }
-const CP = 1006;
-/** air after a component. Fan: all the power of its motor stays in the stream */
-export function treat(e: Item, a: Air, dp: number, rho: number): Air {
+const CP = 1006, LAT = 2.5e6;
+/** air after a component. Fan: all the power of its motor stays in the stream. Heat recovery: the efficiency gives the duty
+ *  of dry air; where the stream gets below its dew point a part of the duty condenses water and the air stays warmer */
+export function treat(e: Item, a: Air, dp: number, rho: number, p: number): Air {
   if (e.k === 'fan') return { t: a.t + Math.max(0, -dp) / (Math.max(1, e.eta) / 100 * rho * CP), dew: a.dew };
   if (e.k === 'heater' || e.k === 'eheater') return { t: Math.max(a.t, e.tx), dew: a.dew };
   if (e.k === 'cooler') { const t = Math.min(a.t, e.tx); return { t, dew: Math.min(a.dew, t) }; }
-  if (e.k === 'recup') { const t = a.t + e.eta / 100 * (e.tx - a.t); return { t, dew: Math.min(a.dew, t) }; }
+  if (e.k === 'recup') return cooled(a, a.t + e.eta / 100 * (e.tx - a.t), p);
   return a;
 }
+/** air after the duty that would bring it to the temperature `dry` without condensation */
+export function cooled(a: Air, dry: number, p: number): Air {
+  if (dry >= a.dew) return { t: dry, dew: a.dew };
+  const w = humidity(a.dew, p); let lo = dry, hi = a.dew;
+  for (let i = 0; i < 40; i++) { const t = (lo + hi) / 2; if (CP * (t - dry) > LAT * (w - humidity(t, p))) hi = t; else lo = t; }
+  const t = (lo + hi) / 2; return { t, dew: t };
+}
 /** heat given to the air, W: > 0 heating; condensing water included; mass flow kg/s, p Pa */
-export function duty(a: Air, b: Air, mass: number, p: number): number { return mass * (CP * (b.t - a.t) + 2.5e6 * (b.dew < a.dew ? humidity(b.dew, p) - humidity(a.dew, p) : 0)); }
+export function duty(a: Air, b: Air, mass: number, p: number): number { return mass * (CP * (b.t - a.t) + LAT * (b.dew < a.dew ? humidity(b.dew, p) - humidity(a.dew, p) : 0)); }

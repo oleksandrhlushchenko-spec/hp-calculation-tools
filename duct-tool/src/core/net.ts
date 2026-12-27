@@ -3,8 +3,9 @@
 export type Side = 'D' | 'S';
 export type Mode = 'z' | 'dp' | 'deg';
 /** component inside a duct (kinds in parts.ts): ζ, pressure loss in Pa at the flow qn (m³/h, 0 = design flow) or angle of
- *  the damper blade; len mm; at = place on the piece, 0 at its fan end, 1 at the far end; tx °C and eta % where they apply */
-export interface Item { k: string; name: string; mode: Mode; v: number; qn: number; len: number; at: number; tx: number; eta: number }
+ *  the damper blade; len mm; at = place on the piece, 0 at its fan end, 1 at the far end; tx °C and eta % where they apply;
+ *  lk: the second stream of a heat recovery unit comes from the other network, if there is one */
+export interface Item { k: string; name: string; mode: Mode; v: number; qn: number; len: number; at: number; tx: number; eta: number; lk: boolean }
 /** end of the network: q m³/h (0 = the rest of the balance), loss as Pa at the design flow, as ζ, or an open end */
 export interface Term { name: string; q: number; kind: 'dp' | 'z' | 'open'; v: number }
 export interface Node {
@@ -25,12 +26,13 @@ const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 /** quick look-ups over a network */
 export class Tree {
   by = new Map<number, Node>(); kids = new Map<number, Node[]>();
-  constructor(public nodes: Node[]) {
+  /** o = place of the fan */
+  constructor(public nodes: Node[], public o: Pt = FAN) {
     for (const n of nodes) { this.by.set(n.id, n); if (!this.kids.has(n.id)) this.kids.set(n.id, []); }
     for (const n of nodes) { if (!this.kids.has(n.up)) this.kids.set(n.up, []); this.kids.get(n.up)!.push(n); }
     if (!this.kids.has(0)) this.kids.set(0, []);
   }
-  at(id: number): Pt { return id === 0 ? FAN : this.by.get(id)!; }
+  at(id: number): Pt { return id === 0 ? this.o : this.by.get(id)!; }
   ch(id: number): Node[] { return this.kids.get(id) ?? []; }
   root(s: Side): Node | undefined { return this.ch(0).find(n => n.side === s); }
   len(n: Node): number { const a = this.at(n.up); return Math.hypot(n.x - a.x, n.y - a.y, n.z - a.z); }
