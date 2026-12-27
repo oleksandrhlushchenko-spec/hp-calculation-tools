@@ -20,7 +20,7 @@ export class Plant {
   m: Model; sides: { sd: Side; ends: number[] }[]; ahu: number; q0: number;
   constructor(s: Sys, nodes: Node[], r: Result, damped: boolean) {
     this.m = new Model(s, nodes); const m = this.m;
-    m.list.forEach((n, i) => { const p = r.by.get(n.id)!; m.setDims(i, p.dims); m.q0[i] = p.q; m.leak[i] = p.leak; });
+    m.list.forEach((n, i) => { const p = r.by.get(n.id)!; m.setT(i, p.tn); m.setDims(i, p.dims); m.q0[i] = p.q; m.leak[i] = p.leak; });
     if (damped) for (const d of r.dampers) m.damp[m.ix.get(d.n.id)!] = d.dp;
     this.sides = (['D', 'S'] as const).map(sd => ({ sd, ends: m.ends.map((_, k) => k).filter(k => m.list[m.ends[k]].side === sd) })).filter(x => x.ends.length);
     this.ahu = s.ahu; this.q0 = r.qFan;
@@ -32,16 +32,16 @@ export class Plant {
     const sum = E.reduce((a, k) => a + qe[k], 0) || 1; for (const k of E) qe[k] *= goal / sum;
     const path = E.map(k => { const o: number[] = []; for (let i = m.ends[k]; i >= 0; i = m.up[i]) o.push(i); return o; });
     let P = 0;
-    const lossOf = () => { const q = m.flows(qe), dp = m.losses(q); return { q, dp, p: path.map(a => a.reduce((s, i) => s + dp[i], 0)) }; };
+    const lossOf = () => { const q = m.flows(qe), X = m.list.map((_, i) => m.piece(i, q)), dp = X.map(x => x.dp), g = X.map(x => x.g); return { q, g, p: path.map(a => a.reduce((s, i) => s + dp[i], 0)) }; };
     let L = lossOf(), err = Infinity;
     for (let it = 0; it < 60; it++) {
       P = L.p.reduce((a, b) => a + b, 0) / n; err = Math.max(...L.p.map(v => Math.abs(v - P)));
       if (n === 1 || err < 1e-4 * Math.max(1, P)) break;
-      // Jacobian from Δp ~ q² of the pieces shared by two paths; the last unknown is the common pressure
+      // Jacobian from the slopes of the pieces shared by two paths; the last unknown is the common pressure
       const J: number[][] = [];
       for (let a = 0; a < n; a++) {
         const row = new Array<number>(n + 2).fill(0), mine = new Set(path[a]);
-        for (let b = 0; b < n; b++) for (const i of path[b]) if (mine.has(i)) row[b] += 2 * Math.max(L.dp[i], 1e-3) / Math.max(L.q[i], 1e-3);
+        for (let b = 0; b < n; b++) for (const i of path[b]) if (mine.has(i)) row[b] += L.g[i];
         row[n] = -1; row[n + 1] = -L.p[a]; J.push(row);
       }
       J.push([...new Array<number>(n).fill(1), 0, 0]);

@@ -1,9 +1,10 @@
 // The duct network: a tree of straight pieces with the fan at its root. Discharge pieces (side D) carry air away from
 // the fan, suction pieces (side S) towards it. A piece is stored in the node at its far end from the fan.
 export type Side = 'D' | 'S';
-export type Mode = 'z' | 'dp';
-/** element inside a duct: loss coefficient or pressure loss at the design flow */
-export interface Item { k: string; mode: Mode; v: number }
+export type Mode = 'z' | 'dp' | 'deg';
+/** component inside a duct (kinds in parts.ts): ζ, pressure loss in Pa at the flow qn (m³/h, 0 = design flow) or angle of
+ *  the damper blade; len mm; at = place on the piece, 0 at its fan end, 1 at the far end; tx °C and eta % where they apply */
+export interface Item { k: string; name: string; mode: Mode; v: number; qn: number; len: number; at: number; tx: number; eta: number }
 /** end of the network: q m³/h (0 = the rest of the balance), loss as Pa at the design flow, as ζ, or an open end */
 export interface Term { name: string; q: number; kind: 'dp' | 'z' | 'open'; v: number }
 export interface Node {
@@ -81,7 +82,8 @@ export function split(nodes: Node[], id: number, s: number): number {
   const T = new Tree(nodes), n = T.by.get(id), L = n ? T.len(n) : 0;
   if (!n || s < 0.02 || s > L - 0.02) return id;
   const a = T.at(n.up), k = s / L, m = copy(n);
-  m.id = nextId(nodes); m.term = null; m.items = []; m.x = r3(a.x + (n.x - a.x) * k); m.y = r3(a.y + (n.y - a.y) * k); m.z = r3(a.z + (n.z - a.z) * k);
+  m.id = nextId(nodes); m.term = null; m.x = r3(a.x + (n.x - a.x) * k); m.y = r3(a.y + (n.y - a.y) * k); m.z = r3(a.z + (n.z - a.z) * k);
+  m.items = m.items.filter(e => e.at <= k).map(e => ({ ...e, at: e.at / k })); n.items = n.items.filter(e => e.at > k).map(e => ({ ...e, at: (e.at - k) / (1 - k) }));
   n.up = m.id; n.brk = false; n.zo = null; nodes.push(m); return m.id;
 }
 /** drops nodes in the middle of a straight duct that no longer mean anything */
@@ -89,7 +91,7 @@ export function tidy(nodes: Node[]): void {
   for (;;) {
     const T = new Tree(nodes), n = nodes.find(m => { const c = T.ch(m.id); return c.length === 1 && !c[0].brk && c[0].zo === null && angle(T.dir(m), T.dir(c[0])) < 0.5; });
     if (!n) return;
-    const c = T.ch(n.id)[0]; c.up = n.up; c.zo = n.zo; c.brk = n.brk; c.bend = n.bend; c.rd = n.rd; c.nodamp = n.nodamp; c.items = [...n.items, ...c.items];
+    const c = T.ch(n.id)[0], a = T.len(n), L = a + T.len(c); c.up = n.up; c.zo = n.zo; c.brk = n.brk; c.bend = n.bend; c.rd = n.rd; c.nodamp = n.nodamp; c.items = [...n.items.map(e => ({ ...e, at: e.at * a / L })), ...c.items.map(e => ({ ...e, at: (a + e.at * (L - a)) / L }))];
     for (const k of SHARED) (c as unknown as Record<string, unknown>)[k] = n[k];
     nodes.splice(nodes.indexOf(n), 1);
   }

@@ -3,7 +3,9 @@
 import type { Dims, Piece, Result, Section } from '../core/calc';
 import { FAN, Tree, type Node, type Pt } from '../core/net';
 import { sizeText } from '../core/spec';
+import { PARTS } from '../core/parts';
 import { L, num } from './i18n';
+import { badge, effect, itemName } from './parts';
 import { esc } from './plot';
 
 export interface Cam { az: number; el: number; s: number; x: number; y: number }          // degrees, px per metre, px
@@ -33,7 +35,8 @@ export function fit(nodes: Node[], w: number, h: number, az: number, el: number)
 }
 
 // ---- bodies
-export interface Face { p: Pt[]; n: Pt; id: number }
+/** part = number of the component in the piece, for the faces of its body */
+export interface Face { p: Pt[]; n: Pt; id: number; part?: number }
 /** direction of the width of every duct: level for level ducts, carried on into risers */
 function frames(T: Tree, list: Node[]): Map<number, Pt> {
   const m = new Map<number, Pt>();
@@ -41,8 +44,9 @@ function frames(T: Tree, list: Node[]): Map<number, Pt> {
   return m;
 }
 const ordered = (T: Tree) => T.ch(0).flatMap(r => T.sub(r));
-/** faces of all duct bodies; k enlarges the cross-sections, cut = longest part of a body in metres (for the sorting) */
-export function bodies(nodes: Node[], dims: (id: number) => Dims | undefined, k: number, cut = Infinity): Face[] {
+/** faces of all ducts and components; k enlarges the cross-sections, cut = longest part of a body in metres (for the sorting),
+ *  thin = least length of a component, m */
+export function bodies(nodes: Node[], dims: (id: number) => Dims | undefined, k: number, cut = Infinity, thin = 0.1): Face[] {
   const T = new Tree(nodes), list = ordered(T), S = frames(T, list), out: Face[] = [];
   const half = (id: number) => { const d = dims(id); return d ? k * (d.round ? d.d : Math.min(d.w, d.h)) / 2000 : 0; };
   for (const n of list) {
@@ -62,6 +66,12 @@ export function bodies(nodes: Node[], dims: (id: number) => Dims | undefined, k:
       ring.forEach((r, i) => { const e = ring[(i + 1) % ring.length]; out.push({ p: [sum(A, r.o), sum(A, e.o), sum(B, e.o), sum(B, r.o)], n: r.n, id: n.id }); });
     }
     out.push({ p: ring.map(r => sum(at(l0), r.o)), n: mul(u, -1), id: n.id }, { p: ring.map(r => sum(at(l1), r.o)), n: u, id: n.id });
+    // components: a casing around the duct, wider for units than for dampers
+    n.items.forEach((e, part) => {
+      const lc = Math.min(len, Math.max(thin, e.len / 1000)), c0 = Math.max(0, Math.min(len - lc, e.at * len - lc / 2)), f = PARTS[e.k]?.g === 'valve' || e.k === 'flex' ? 1.12 : 1.3, A = at(c0), B = at(c0 + lc), O = ring.map(r => mul(r.o, f));
+      ring.forEach((r, i) => { const j = (i + 1) % ring.length; out.push({ p: [sum(A, O[i]), sum(A, O[j]), sum(B, O[j]), sum(B, O[i])], n: r.n, id: n.id, part }); });
+      out.push({ p: O.map(o => sum(A, o)), n: mul(u, -1), id: n.id, part }, { p: O.map(o => sum(B, o)), n: u, id: n.id, part });
+    });
   }
   return out;
 }
@@ -70,7 +80,7 @@ type RGB = [number, number, number];
 const mix = (a: RGB, b: RGB, t: number): RGB => [0, 1, 2].map(i => a[i] + (b[i] - a[i]) * t) as RGB;
 const hex = (c: RGB) => '#' + c.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
 export interface Paint { ink: RGB; panel: RGB; D: RGB; S: RGB; hot: RGB; quiet: RGB }
-export interface Look { colour: Colour; label: Label; sel: number; edit: boolean; vMax: number; rMax: number }
+export interface Look { colour: Colour; label: Label; sel: number; part: number; edit: boolean; vMax: number; rMax: number }
 
 const N1 = (v: number) => v.toFixed(1);
 /** picture of the network, coordinates in px of a w × h window */
@@ -86,13 +96,13 @@ export function draw(nodes: Node[], r: Result, c: Cam, w: number, h: number, loo
     const f = look.colour === 'v' ? p.v / look.vMax : p.R / look.rMax; return f > 1.02 ? pal.hot : mix(mix(pal.panel, pal.D, 0.18), pal.D, Math.min(1, f));
   };
   const light = unit(sum(V, { x: 0, y: 0, z: 0.9 }, { x: -Math.cos(c.az * rad) * 0.5, y: Math.sin(c.az * rad) * 0.5, z: 0 }));
-  const F = bodies(nodes, dims, k, cut).filter(f => dot(f.n, V) > 0.001).map(f => ({ f, z: f.p.reduce((a, p) => a + dot(p, V), 0) / f.p.length })).sort((a, b) => a.z - b.z);
+  const F = bodies(nodes, dims, k, cut, 14 / c.s).filter(f => dot(f.n, V) > 0.001).map(f => ({ f, z: f.p.reduce((a, p) => a + dot(p, V), 0) / f.p.length })).sort((a, b) => a.z - b.z);
   let s = '';
   // floor grid in the plan view
   if (look.edit && c.el > 89) { const g = c.s >= 24 ? 1 : 5, st = g * c.s; s += `<g class="floor">`; for (let x = ((c.x % st) + st) % st; x < w; x += st) s += `<path d="M${N1(x)} 0V${h}"/>`; for (let y = ((c.y % st) + st) % st; y < h; y += st) s += `<path d="M0 ${N1(y)}H${w}"/>`; s += '</g>'; }
   s += '<g>';
   for (const { f } of F) {
-    const b = tone(r.by.get(f.id)), i = dot(f.n, light), col = hex(i > 0.75 ? mix(b, [255, 255, 255], (i - 0.75) * 0.7) : mix(b, [0, 0, 0], (0.75 - i) * 0.42));
+    const b = f.part === undefined ? tone(r.by.get(f.id)) : mix(pal.panel, pal.ink, 0.42), i = dot(f.n, light), col = hex(i > 0.75 ? mix(b, [255, 255, 255], (i - 0.75) * 0.7) : mix(b, [0, 0, 0], (0.75 - i) * 0.42));
     s += `<path d="M${f.p.map(p => { const q = project(c, p); return N1(q.x) + ' ' + N1(q.y); }).join('L')}Z" fill="${col}" stroke="${col}" stroke-width=".7"/>`;
   }
   s += '</g>';
@@ -104,17 +114,18 @@ export function draw(nodes: Node[], r: Result, c: Cam, w: number, h: number, loo
       if (d > 4) { const o = n.side === 'D' ? 1 : -1, x = b.x + ux * (o > 0 ? 5 : 19), y = b.y + uy * (o > 0 ? 5 : 19), e = { x: x + ux * 14 * o, y: y + uy * 14 * o }; s += `<path class="flow ${n.side}" d="M${N1(x)} ${N1(y)}L${N1(e.x)} ${N1(e.y)}M${N1(e.x - ux * 6 * o - uy * 4)} ${N1(e.y - uy * 6 * o + ux * 4)}L${N1(e.x)} ${N1(e.y)}L${N1(e.x - ux * 6 * o + uy * 4)} ${N1(e.y - uy * 6 * o - ux * 4)}"/>`; }
       else s += `<circle class="flow ${n.side}" cx="${N1(b.x)}" cy="${N1(b.y)}" r="${N1(half * 0.6)}"/>`;
     }
-    const D = r.dampers.some(x => x.n.id === n.id), M = n.items.length;
+    const D = r.dampers.some(x => x.n.id === n.id && !x.own);
     if (d > 14) {
       if (D) { const q = T.ch(n.up).length > 1 ? Math.min(0.5, (half + 16) / d) : 0.3, x = a.x + (b.x - a.x) * q, y = a.y + (b.y - a.y) * q, g = half + 4; s += `<path class="blade" d="M${N1(x + uy * g - ux * 5)} ${N1(y - ux * g - uy * 5)}L${N1(x - uy * g + ux * 5)} ${N1(y + ux * g + uy * 5)}"><title>${L('Регулювальний елемент', 'Balancing device')}</title></path>`; }
-      for (let q = 0; q < M; q++) { const f = 0.5 + (q - (M - 1) / 2) * Math.min(0.2, 16 / d), x = a.x + (b.x - a.x) * f, y = a.y + (b.y - a.y) * f; s += `<circle class="item" cx="${N1(x)}" cy="${N1(y)}" r="5"/>`; }
+      const turn = Math.atan2(uy, ux) * 180 / Math.PI + (n.side === 'D' ? 0 : 180);
+      n.items.forEach((e, i) => { s += `<g class="cmp g-${PARTS[e.k]?.g ?? 'mute'}${look.sel === n.id && look.part === i ? ' on' : ''}" transform="translate(${N1(a.x + (b.x - a.x) * e.at)} ${N1(a.y + (b.y - a.y) * e.at)})">${badge(e.k, turn)}</g>`; });
     }
     void u;
   }
   const f0 = project(c, FAN); s += `<g class="fan${look.sel === 0 ? ' on' : ''}" transform="translate(${N1(f0.x)} ${N1(f0.y)})"><circle r="15"/><path d="M-9 -9L13 0L-9 9"/></g>`;
   // labels of the sections: a free place beside the longest piece
   if (look.label !== 'no' && ok) {
-    const taken: number[][] = [[f0.x - 16, f0.y - 16, f0.x + 16, f0.y + 16]], hit = (q: number[]) => taken.some(p => q[0] < p[2] && q[2] > p[0] && q[1] < p[3] && q[3] > p[1]);
+    const taken: number[][] = [[f0.x - 16, f0.y - 16, f0.x + 16, f0.y + 16], ...list.flatMap(n => { const a = project(c, T.at(n.up)), b = project(c, n); return n.items.map(e => { const x = a.x + (b.x - a.x) * e.at, y = a.y + (b.y - a.y) * e.at; return [x - 12, y - 12, x + 12, y + 12]; }); })], hit = (q: number[]) => taken.some(p => q[0] < p[2] && q[2] > p[0] && q[1] < p[3] && q[3] > p[1]);
     const lines = list.map(n => [project(c, T.at(n.up)), project(c, n)] as const);
     const crosses = (q: number[]) => { let m = 0; for (const [a, b] of lines) for (let i = 0; i <= 12; i++) { const x = a.x + (b.x - a.x) * i / 12, y = a.y + (b.y - a.y) * i / 12; if (x > q[0] - 3 && x < q[2] + 3 && y > q[1] - 3 && y < q[3] + 3) m++; } return m; };
     const lead: string[] = [], text: string[] = [];
@@ -137,7 +148,7 @@ export function draw(nodes: Node[], r: Result, c: Cam, w: number, h: number, loo
   // selection and handles
   const sel = T.by.get(look.sel), seg = (n: Node) => { const a = project(c, T.at(n.up)), b = project(c, n); return `M${N1(a.x)} ${N1(a.y)}L${N1(b.x)} ${N1(b.y)}`; };
   if (sel) { const b = project(c, sel); s += `<path class="selr" d="${T.run(T.first(sel)).map(seg).join('')}"/><path class="sel" d="${seg(sel)}"/><circle class="seln" cx="${N1(b.x)}" cy="${N1(b.y)}" r="6"/>`; }
-  s += '<g class="hits">' + list.map(n => `<path data-id="${n.id}" d="${seg(n)}" stroke-width="${N1(Math.max(16, k * dims(n.id)!.h / 1000 * c.s))}"><title>${esc(tip(r.by.get(n.id), r))}</title></path>`).join('') + `<circle data-id="0" cx="${N1(f0.x)}" cy="${N1(f0.y)}" r="17"><title>${L('Вентилятор', 'Fan')}</title></circle></g>`;
+  s += '<g class="hits">' + list.map(n => `<path data-id="${n.id}" d="${seg(n)}" stroke-width="${N1(Math.max(16, k * dims(n.id)!.h / 1000 * c.s))}"><title>${esc(tip(r.by.get(n.id), r))}</title></path>`).join('') + list.map(n => { const a = project(c, T.at(n.up)), b = project(c, n); return Math.hypot(b.x - a.x, b.y - a.y) > 14 ? n.items.map((e, i) => { const x = r.parts.find(q => q.n.id === n.id && q.i === i); return `<circle class="ch" data-id="${n.id}" data-part="${i}" cx="${N1(a.x + (b.x - a.x) * e.at)}" cy="${N1(a.y + (b.y - a.y) * e.at)}" r="13"><title>${esc(itemName(e))}${x ? `: ${num(x.dp, 1)} ${L('Па', 'Pa')}${effect(x) ? ', ' + effect(x) : ''}` : ''}</title></circle>`; }).join('') : ''; }).join('') + `<circle data-id="0" cx="${N1(f0.x)}" cy="${N1(f0.y)}" r="17"><title>${L('Вентилятор', 'Fan')}</title></circle></g>`;
   if (look.edit) s += '<g class="knots">' + list.map(n => { const b = project(c, n); return `<circle cx="${N1(b.x)}" cy="${N1(b.y)}" r="4"/>`; }).join('') + '</g>';
   return s + '<g id="ghost"></g>';
 }
