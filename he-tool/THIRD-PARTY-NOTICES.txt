@@ -1,7 +1,7 @@
 HE Calculation tool: third-party software in the page
 ======================================================
 
-1. CoolProp 8.1.0 (git 4e195377), property engine, WebAssembly build (vendor/coolprop)
+1. CoolProp 8.2.0 (git e965eb08), property engine, WebAssembly build (vendor/coolprop)
    https://github.com/CoolProp/CoolProp, MIT licence (full text below).
 
    The CoolProp WebAssembly module also contains code of:

@@ -1,6 +1,6 @@
 {
   "name": "hthp-calculation-tool",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "description": "HTHP Calculation tool: high-temperature heat pump cycles (CoolProp in WebAssembly), one HTML page",
   "directories": {
     "test": "tests"

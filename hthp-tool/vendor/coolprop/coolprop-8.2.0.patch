@@ -1,5 +1,33 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 82305b69..5ac3f8e6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2147,7 +2147,13 @@ if(COOLPROP_JAVASCRIPT_MODULE)
+         "Cannot use visual studio, use MinGW Makefiles generator on windows")
+   endif()
+ 
+-  add_definitions(-sDISABLE_EXCEPTION_CATCHING=0)
++  if(NOT DEFINED CP_EH)
++    set(CP_EH "-sDISABLE_EXCEPTION_CATCHING=0")
++  endif()
++  if(NOT DEFINED CP_ASSERT)
++    set(CP_ASSERT 1)
++  endif()
++  add_definitions(${CP_EH} ${CP_CXX_EXTRA})
+   add_definitions(-DCOOLPROP_NO_INCBIN)
+   # # If you want a monolithic file with no async memory loading, define EMSCRIPTEN_NO_MEMORY_INIT_FILE
+   # if(EMSCRIPTEN_NO_MEMORY_INIT_FILE)
+@@ -2173,7 +2179,7 @@ if(COOLPROP_JAVASCRIPT_MODULE)
+     )
+   else()
+     set(CMAKE_EXE_LINKER_FLAGS
+-        "-lembind ${EMSCRIPTEN_INIT_FLAG} -s ASSERTIONS=1 -s DISABLE_EXCEPTION_CATCHING=0 -sALLOW_MEMORY_GROWTH=1 -s EXPORT_ES6=1 -s MODULARIZE=1 --pre-js \"${CMAKE_CURRENT_SOURCE_DIR}/wrappers/Javascript/exception_guard.js\""
++        "-lembind ${EMSCRIPTEN_INIT_FLAG} -s ASSERTIONS=${CP_ASSERT} ${CP_EH} -sALLOW_MEMORY_GROWTH=1 -s EXPORT_ES6=1 -s MODULARIZE=1 ${CP_LINK_EXTRA} --pre-js \"${CP_GUARD}\""
+     )
+   endif()
+   set(CMAKE_BUILD_TYPE Release)
 diff --git a/include/CoolProp/detail/configuration_keys.h b/include/CoolProp/detail/configuration_keys.h
-index c923387..be95488 100644
+index c923387b..be954885 100644
 --- a/include/CoolProp/detail/configuration_keys.h
 +++ b/include/CoolProp/detail/configuration_keys.h
 @@ -70,6 +70,9 @@
@@ -13,7 +41,7 @@ index c923387..be95488 100644
        "If true, HS_flash may seed the cold-compressed-liquid corner from the melting-line caloric Chebyshev (cascade leg 4). "                       \
        "Set false to force the legacy fallback for that region. Default: true")                                                                       \
 diff --git a/src/Backends/Helmholtz/FlashRoutines.cpp b/src/Backends/Helmholtz/FlashRoutines.cpp
-index eabf65e..b82feb5 100644
+index 7adf065b..ea178eea 100644
 --- a/src/Backends/Helmholtz/FlashRoutines.cpp
 +++ b/src/Backends/Helmholtz/FlashRoutines.cpp
 @@ -264,7 +264,10 @@ void FlashRoutines::PT_flash_mixtures(HelmholtzEOSMixtureBackend& HEOS) {
@@ -29,7 +57,7 @@ index eabf65e..b82feb5 100644
              try {
                  if (CoolProp::SaturationSolvers::guess_split_from_wilson(HEOS, o.x, o.y, o.rhomolar_liq, o.rhomolar_vap, o.z, HEOS.T(), HEOS.p(), 10,
 diff --git a/src/emscripten_interface.cxx b/src/emscripten_interface.cxx
-index 1a348f7..c891747 100644
+index 38a5287e..c891747c 100644
 --- a/src/emscripten_interface.cxx
 +++ b/src/emscripten_interface.cxx
 @@ -76,6 +76,7 @@ EMSCRIPTEN_BINDINGS(coolprop_bindings) {
@@ -40,3 +68,16 @@ index 1a348f7..c891747 100644
      function("get_mixture_binary_pair_data", &CoolProp::get_mixture_binary_pair_data);
      function("add_fluids_as_JSON", &CoolProp::add_fluids_as_JSON);
      function("get_parameter_index", &CoolProp::get_parameter_index);
+@@ -285,6 +286,12 @@ EMSCRIPTEN_BINDINGS(abstract_state_bindings) {
+       .function("update", &CoolProp::AbstractState::update)
+       .function("specify_phase", &CoolProp::AbstractState::specify_phase)
+       .function("unspecify_phase", &CoolProp::AbstractState::unspecify_phase)
++      .function(
++        "update_with_guess_T", +[](CoolProp::AbstractState& self, CoolProp::input_pairs pair, double v1, double v2, double T) {
++            CoolProp::GuessesStructure g; g.T = T; self.update_with_guesses(pair, v1, v2, g); })
++      .function(
++        "update_with_guess_rhomolar", +[](CoolProp::AbstractState& self, CoolProp::input_pairs pair, double v1, double v2, double T, double rhomolar) {
++            CoolProp::GuessesStructure g; g.T = T; g.rhomolar = rhomolar; self.update_with_guesses(pair, v1, v2, g); })
+ 
+       .function("T", &CoolProp::AbstractState::T)
+       .function("rhomolar", &CoolProp::AbstractState::rhomolar)
