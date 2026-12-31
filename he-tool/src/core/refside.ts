@@ -12,6 +12,8 @@
 //  two-phase Δp   - Müller-Steinhagen & Heck (1986) friction; acceleration with the Zivi (1964) void fraction.
 //  charge         - Zivi void fraction in the two-phase region.
 import type { FState, Sat } from './fluid';
+import type { MfCond, MfDp } from './geom';
+import { hMicroBoil, hMicroCond, dpChoi, microSingleE, type MicroFin } from './shellGeom';
 
 const G0 = 9.81;
 
@@ -149,3 +151,93 @@ export function momFlux(x: number, s: Sat): number {
 }
 /** single-phase frictional gradient, Pa/m */
 export function dpdzSP(G: number, D: number, st: FState): number { return fDarcy(G * D / st.mu) * G * G / (2 * st.rho * D); }
+
+// ---------------------------------------------------------------- micro-fin tubes (helical inner grooves)
+// Coefficients on the actual inner area, mass flux on the actual flow area, hydraulic diameter Dh (NIST TN 2224).
+//  boiling        - Kedzierski & Lin (2022) NIST TN 2224 eq. (7), zeotropic mixtures eq. (8).
+//  condensation   - Kedzierski & Goncalves (1997) NISTIR 6095 eq. (11): data of one tube with the root diameter 8.9 mm;
+//                   Cavallini, Del Col, Mancin & Rossetto (2009) Int. J. Refrigeration 32:162–174, for any tube, with
+//                   the helix angle; it refers h to the smooth area of the fin-tip diameter and G to its section.
+//  two-phase Δp   - Choi, Kedzierski & Domanski (1999) NISTIR 6333, the same 8.9 mm tube;
+//                   Diani, Mancin & Rossetto (2014) Int. J. Refrigeration 47:105–119, developed on a 3.4 mm tube (fin
+//                   tip); G and D of the fin tip.
+// The equations of Cavallini (2009) and Diani (2014) are taken as they are written out in two theses of the University
+// of Padova, the authors' own laboratory: E. Donno (2021, hdl:20.500.12608/30763) and F. Benà (2023); the two agree but
+// for the viscosity ratio of the Δp model, printed upside down by Donno (the form here also meets the measured Δp).
+// Donno measured a 5 mm tube (fin tip 4.28 mm): Δp model −1 % on average, 9–10 % mean absolute error (G ≥ 200);
+// condensation 16–28 % low. On the same data the two NIST fits come out 40–60 % (Δp) and up to 2 times (h) too high,
+// so below 6.9 mm of root diameter the automatic choice is Cavallini and Diani.
+/** inside of a micro-fin tube: root diameter Di, hydraulic diameter Dh, actual / smooth area, the fins */
+export interface MicroTube { Di: number; Dh: number; /** actual flow area */ Aca: number; ratio: number; mf: MicroFin; cond?: MfCond; dp?: MfDp }
+
+/** single phase on the actual area; Gn is the mass flux on the root-diameter area (our estimate, see microSingleE) */
+export function hMicroSingle(Gn: number, t: MicroTube, mu: number, k: number, cp: number): number {
+  return hSingle(Gn, t.Di, mu, k, cp) * microSingleE(Gn * t.Di / mu, t.ratio) / t.ratio;
+}
+/** flow boiling in a micro-fin tube; above x = 0.9 a linear blend to the vapour-only coefficient, as for smooth tubes */
+export function hEvapMicro(x: number, G: number, Gn: number, t: MicroTube, s: Sat, q: number, pc: number): number {
+  const h = hMicroBoil(Math.min(x, 0.9), G, t.Dh, s, q, pc, t.mf);
+  if (x <= 0.9) return h;
+  return h + (hMicroSingle(Gn, t, s.muv, s.kv, s.cpv) - h) * (Math.min(x, 1) - 0.9) / 0.1;
+}
+/** fin-tip diameter of a micro-fin tube, and the ratio of its section to the actual flow area */
+const tip = (t: MicroTube) => { const D = t.Di - 2 * t.mf.e; return { D, kG: t.Aca / (Math.PI * D * D / 4) }; };
+const HELIX_DEF = 18;
+/** condensation in a micro-fin tube, Cavallini et al. (2009); returned on the actual inner area; dT = tsat − tw */
+export function hCavMicro(x: number, G: number, dT: number, t: MicroTube, s: Sat): number {
+  const { D, kG } = tip(t), Ga = G * kG, m = t.mf, be = (m.helix ?? HELIX_DEF) * Math.PI / 180, gm = m.apex * Math.PI / 360;
+  const xx = Math.min(0.999, Math.max(0.001, x)), Pr = s.mul * s.cpl / s.kl, dr = s.rhol - s.rhov, rx = (1 - xx) / xx;
+  const aLO = 0.023 * (Ga * D / s.mul) ** 0.8 * Pr ** 0.4 * s.kl / D;
+  const aAS = aLO * (1 + 1.128 * xx ** 0.817 * (s.rhol / s.rhov) ** 0.3685 * (s.mul / s.muv) ** 0.2363 * (1 - s.muv / s.mul) ** 2.144 * Pr ** -0.1);
+  const Rx = (2 * m.e * m.nf * (1 - Math.sin(gm)) / (Math.PI * D * Math.cos(gm)) + 1) / Math.cos(be);
+  const Fr = Ga * Ga / (G0 * D * dr * dr), A = 1 + 1.119 * Fr ** -0.3821 * (Rx - 1) ** 0.3586;
+  const no = (4064.4 * D + 23.257) / m.nf, C = no >= 0.8 ? 1 : no ** 1.904;
+  const Xtt = rx ** 0.9 * (s.rhov / s.rhol) ** 0.5 * (s.mul / s.muv) ** 0.1;
+  const JV = xx * Ga / Math.sqrt(G0 * D * s.rhov * dr), Js = 0.6 * ((7.5 / (4.3 * Xtt ** 1.111 + 1)) ** -3 + 2.5 ** -3) ** (-1 / 3);
+  const aDS = 0.725 / (1 + 0.741 * rx ** 0.3321) * (s.kl ** 3 * s.rhol * dr * G0 * (s.hv - s.hl) / (s.mul * D * Math.max(dT, 0.05))) ** 0.25;
+  const aD = C * (2.4 * xx ** 0.1206 * (Rx - 1) ** 1.466 * Math.min(1, JV / Js) ** 0.6875 + 1) * aDS + C * (1 - xx ** 0.087) * Rx * aLO;
+  const aA = aAS * A * C;
+  return Math.cbrt(aA ** 3 + aD ** 3) * D / (t.Di * t.ratio);
+}
+/** friction gradient of the two-phase flow in a micro-fin tube, Diani et al. (2014), Pa/m */
+export function dpdzDiani(x: number, G: number, t: MicroTube, s: Sat, pc: number): number {
+  const { D, kG } = tip(t), Ga = G * kG, be = (t.mf.helix ?? HELIX_DEF) * Math.PI / 180;
+  const xx = Math.min(1, Math.max(0, x)), mr = s.muv / s.mul;
+  const Z = (1 - xx) ** 2 + xx * xx * s.rhol / s.rhov * mr ** 0.2;
+  const F = xx ** 0.9525 * (1 - xx) ** 0.414, H = (s.rhol / s.rhov) ** 1.132 * mr ** 0.44 * (1 - mr) ** 3.542;
+  // 1 − entrained liquid fraction
+  const E1 = xx > 0 && s.sigma > 0 ? Math.min(1, Math.max(0.05, -0.331 * Math.log(s.mul * Ga * xx / (s.rhov * s.sigma)) - 0.0919)) : 1;
+  const eD = 0.18 * (t.mf.e / D) / (0.1 + Math.cos(be)), f = (1.74 - 2 * Math.log10(2 * eD)) ** -2 / 4;
+  return (Z + 3.595 * F * H * E1 ** (1.398 * s.p / pc)) * 2 * f * Ga * Ga / (D * s.rhol);
+}
+/** root diameter below which the automatic choice takes the models checked on 5 mm tubes, m */
+const D_SMALL = 6.9e-3;
+const isCav = (t: MicroTube) => (t.cond ?? 'auto') === 'auto' ? t.Di < D_SMALL : t.cond === 'cav';
+const isDiani = (t: MicroTube) => (t.dp ?? 'auto') === 'auto' ? t.Di < D_SMALL : t.dp === 'diani';
+export const hCondMicro = (x: number, G: number, dT: number, t: MicroTube, s: Sat, pc: number) => (isCav(t) ? hCavMicro(x, G, dT, t, s) : hMicroCond(x, G, t.Dh, s, pc));
+/** two-phase pressure drop over dz of a micro-fin tube, Pa: friction and (homogeneous) acceleration */
+export function dpMicro(x0: number, x1: number, dz: number, G: number, t: MicroTube, s: Sat, pc: number): { fric: number; acc: number } {
+  const d = dpChoi(x0, x1, dz, G, t.Dh, s);
+  return isDiani(t) ? { fric: dpdzDiani((x0 + x1) / 2, G, t, s, pc) * dz, acc: d.acc } : d;
+}
+
+/** parameters of a micro-fin tube flow outside the data of the correlations ('b' boiling, 'c' condensation) */
+export function microRange(kind: 'b' | 'c', G: number, t: MicroTube, s: Sat, pc: number): string[] {
+  const w: string[] = [], pr = s.p / pc, Re = G * t.Dh / s.mul, rr = s.rhol / s.rhov;
+  const r = (k: string, v: number, lo: number, hi: number) => { if (!(v >= lo * 0.999 && v <= hi * 1.001)) w.push(k); };
+  if (kind === 'b') { r('p/pc', pr, 0.04, 0.69); r('ρl/ρv', rr, 5, 147); r('G', G, 48, 859); r('Re', Re, 628, 23512); }
+  else if (!isCav(t)) { r('p/pc', pr, 0.22, 0.62); r('Re', Re, 3500, 24000); }
+  else r('G', G * tip(t).kG, 75, 600);
+  if (isDiani(t)) r('G(Δp)', G * tip(t).kG, 200, 600);
+  return w;
+}
+/** the micro-fins themselves: against the data of TN 2224 (Table 4) for boiling; for condensation against the limits of
+ *  the chosen model (Cavallini: e/D < 0.04 and the usual tubes, helix 6–30°; NIST: the one 8.9 mm tube) */
+export function microGeomRange(t: MicroTube, kind: 'b' | 'c'): string[] {
+  const w: string[] = [], m = t.mf, r = (k: string, v: number, lo: number, hi: number) => { if (!(v >= lo * 0.999 && v <= hi * 1.001)) w.push(k); };
+  r('e', m.e * 1e3, 0.1, 0.26);
+  if (kind === 'b') { r('nf', m.nf, 40, 82); r('apex', m.apex, 11, 66); r('D', t.Di * 1e3, 2.1, 12); }
+  else if (isCav(t)) { r('nf', m.nf, 40, 70); r('e/D', m.e / tip(t).D, 0, 0.04); r('helix', m.helix ?? HELIX_DEF, 6, 30); r('D', t.Di * 1e3, 3.5, 15); }
+  else r('D', t.Di * 1e3, 8, 10);
+  return w;
+}
