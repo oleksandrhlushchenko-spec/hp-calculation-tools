@@ -10,7 +10,7 @@ export interface CPState {
   T(): number; p(): number; hmass(): number; smass(): number; rhomass(): number; cpmass(): number; Q(): number; viscosity(): number;
   T_critical(): number; p_critical(): number; Tmax(): number; Tmin(): number; molar_mass(): number;
   build_phase_envelope(s: string): void; get_phase_envelope_data(): any;
-  /** imposed phase (our CoolProp build only; the official 8.1.0 JavaScript module has no such binding) */
+  /** imposed phase (in CoolProp's JavaScript module from 8.2.0 on) */
   specify_phase?(ph: unknown): void; unspecify_phase?(): void;
 }
 export interface CPModule {
@@ -35,7 +35,7 @@ export const PHASE: { liq: unknown; gas: unknown; sc: unknown } = { liq: null, g
 /** use the imposed phase on the single-phase runs of mixture isobars (switch for comparisons) */
 export const phaseOpt = { on: true, top: 0.97 };
 /** the (p, T) flash of a mixture takes a conclusive "stable" verdict of the stability analysis as it is (key
- *  PT_FLASH_TRUST_STABLE_VERDICT of our CoolProp build, vendor/coolprop/pt_flash_trust_stable.patch): without it every
+ *  PT_FLASH_TRUST_STABLE_VERDICT of our CoolProp build, vendor/coolprop/coolprop-8.2.0.patch): without it every
  *  single-phase state within a few kelvin of a phase boundary also pays for a two-phase split that then fails */
 export const trustOpt = { on: true, bound: false };
 export function setTrust(on: boolean): void {

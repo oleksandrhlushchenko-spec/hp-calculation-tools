@@ -26,4 +26,4 @@ npm test           # баланси енергії й ексергії, звір
 npm run ref        # перебудова еталона tests/ref.json (Python + CoolProp)
 ```
 
-`vendor/coolprop/` містить офіційну збірку CoolProp для JavaScript/WebAssembly (MIT).
+`vendor/coolprop/` містить збірку CoolProp 8.2.0 для JavaScript/WebAssembly (MIT) з невеликим патчем, див. `SOURCE.md` там же.

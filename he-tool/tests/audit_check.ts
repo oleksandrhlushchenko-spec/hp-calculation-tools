@@ -23,5 +23,18 @@ for (const c of cases) {
   const dQ = Math.abs(r.Q / c.Q! - 1), dm = Math.abs(r.m * 3600 / c.m! - 1), dT = Math.abs(r.ref.tOut - c.tOut!);
   check(dQ < 2e-3 && dm < 2e-3 && dT < 0.1, `${name}: Q ${(r.Q / 1e3).toFixed(2)} kW, off by ${dQ.toExponential(1)}; flow by ${dm.toExponential(1)}; outlet by ${dT.toFixed(3)} K`);
 }
+// the plate march is continuous in its inputs: a change of 0.001 K in the evaporating or the brine temperature or in the
+// superheat target may not move the found state (it once jumped by up to 2 K of superheat, or the case was refused)
+{
+  const c = cases.find(x => x.inp.hx === 'plate' && x.inp.fluid === 'R32' && x.inp.sFluid === 'MPG')!;
+  const sh: number[] = [];
+  for (const [k, d] of [['sT', 0], ['sT', 1e-3], ['sT', -1e-3], ['te', 1e-4], ['te', -1e-4], ['sh', 1e-3], ['sh', -1e-3]] as const) {
+    const i = { ...structuredClone(DEFAULTS), ...c.inp } as Inputs;
+    i[k] += d;
+    const r = solvePlate(toPlate(i));
+    sh.push(r.ok ? r.ref.sh ?? NaN : NaN);
+  }
+  check(sh.every(v => Math.abs(v - c.inp.sh!) < 0.05), `plate evaporator R32 / MPG, inputs moved by 0.001 K: superheat ${sh.map(v => v.toFixed(3)).join(', ')}, target ${c.inp.sh}`);
+}
 console.log(bad ? `${bad} FAILED` : 'all ok');
 if (bad) process.exit(1);

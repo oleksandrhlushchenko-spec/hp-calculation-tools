@@ -250,73 +250,108 @@ function march(c: Ctx, mA: number, hIn: number, pIn: number, tB0: number, keep: 
   const heating = st.T < TB;
   // a first guess of the flux
   q = 2000 * Math.abs(TB - st.T);
+  const sgnB = counter ? -1 : 1;
   for (let i = 0; i < n; i++) {
-    const b = c.bProps(TB);
-    const hb = hMartin(GB, a.Dh, c.g.beta, b);
-    const hB = hb.h * c.kB, Rb = 1 / hB + c.Rw + c.rf;
-    const sa = sideA(c, st, GA, q, heating, TB, Rb);
-    const hA = sa.h * c.kA;
-    const U = 1 / (1 / hA + c.Rw + 1 / hB + c.rf);
-    const dT0 = st.T - TB;
-    pinch = Math.min(pinch, Math.abs(dT0));
-    // predictor: heat at the start temperatures, then the end states
-    let dQ0 = U * dA * dT0, cap = Infinity;
-    // side A choked to a vanishing pressure: no properties, the flow is far too large
-    if (!Number.isFinite(dQ0)) throw new Error('err.dp');
-    const sgnB = counter ? -1 : 1;
-    const dpf = sa.f * dz / a.Dh * GA * GA / (2 * sa.rho);
-    const p1 = Math.max(1e3, p - dpf);
-    let st1: FState;
-    try { st1 = F.ph(p1, h - dQ0 / mA); } catch (e) {
-      // a small flow on a large area: the step runs past every state of the fluid. Side A can at most reach TB here
-      const hB1 = F.hPT(p1, TB), dQ1 = mA * (h - hB1);
-      if (!(dQ1 * dT0 > 0 && Math.abs(dQ1) < Math.abs(dQ0))) throw e;
-      dQ0 = dQ1; cap = Math.abs(dQ1); st1 = F.ph(p1, hB1);
-    }
-    const TB1 = TB + sgnB * dQ0 / (c.mB * b.cp);
-    const dT1 = st1.T - TB1;
-    let dQ: number;
-    if (dT1 * dT0 <= 0) dQ = dQ0 * dT0 / (dT0 - dT1 || 1e-12); // the temperatures would cross: stop at equality
-    else { dQ = U * dA * (dT0 + dT1) / 2; if (Math.abs(dQ) > cap) dQ = dQ0; }
-    if (dT1 * dT0 <= 0) {
-      // the crossing is found on a straight line between the ends; where side A changes phase inside the step its
-      // temperature is not straight, and the end can land beyond TB: less heat, until the end no longer crosses
-      const gap = (d: number) => (F.ph(p1, h - d / mA).T - (TB + sgnB * d / (c.mB * b.cp))) * Math.sign(dT0);
-      if (gap(dQ) < -1e-3) {
-        let lo = 0, hi = dQ;
-        for (let k = 0; k < 30; k++) { const d = (lo + hi) / 2, x = gap(d); if (x < 0) hi = d; else { lo = d; if (x < 1e-3) break; } }
-        dQ = lo;
+    // a segment in which side A passes a phase boundary is split there: the parts have their own coefficients and the
+    // temperature of side A bends at the boundary. Taken as one step, the heat of the segment jumped when the boundary
+    // moved from one segment to the next, and the shooting on side B and the flow search had no exact root
+    let rem = 1, parts = 0;
+    const h0 = h, T0 = st.T, p0 = p, TB0 = TB;
+    let Qs = 0, sA = 0, sB = 0, sU = 0, xM = NaN;
+    while (rem > 1e-9) {
+      const b = c.bProps(TB);
+      const hb = hMartin(GB, a.Dh, c.g.beta, b);
+      const hB = hb.h * c.kB, Rb = 1 / hB + c.Rw + c.rf;
+      const sa = sideA(c, st, GA, q, heating, TB, Rb);
+      const hA = sa.h * c.kA;
+      const U = 1 / (1 / hA + c.Rw + 1 / hB + c.rf);
+      const dT0 = st.T - TB, CB = c.mB * b.cp;
+      pinch = Math.min(pinch, Math.abs(dT0));
+      // predictor: heat at the start temperatures, then the end states
+      let dQ0 = U * dA * rem * dT0;
+      // side A choked to a vanishing pressure: no properties, the flow is far too large
+      if (!Number.isFinite(dQ0)) throw new Error('err.dp');
+      const dpf = sa.f * dz * rem / a.Dh * GA * GA / (2 * sa.rho);
+      const p1 = Math.max(1e3, p - dpf);
+      const rate = dQ0;
+      let st1: FState;
+      try { st1 = F.ph(p1, h - dQ0 / mA); } catch (e) {
+        // a small flow on a large area: the step runs past every state of the fluid. Side A can at most reach TB here
+        const hB1 = F.hPT(p1, TB), dQ1 = mA * (h - hB1);
+        if (!(dQ1 * dT0 > 0 && Math.abs(dQ1) < Math.abs(dQ0))) throw e;
+        dQ0 = dQ1; st1 = F.ph(p1, hB1);
       }
+      // the phase boundary side A meets first on its way, and the heat up to it
+      let Qb = NaN, Tb = NaN;
+      const s1 = st1.sat;
+      if (s1 && dQ0 !== 0 && parts < 3) {
+        const up = dQ0 < 0, hEnd = h - dQ0 / mA;
+        const hs = st.ph === 'tp' ? (up ? s1.hv : s1.hl) : st.ph === 'l' && up ? s1.hl : st.ph === 'v' && !up ? s1.hv : NaN;
+        if (up ? hEnd > hs : hEnd < hs) { Qb = mA * (h - hs); Tb = hs === s1.hv ? s1.Tv : s1.Tl; if (Qb * dQ0 < 0) Qb = 0; }
+      }
+      // the temperature difference along the step: N is its loss at the starting rate, as a share of dT0, from the end
+      // state (at the phase boundary, if side A meets one). A falling difference is exponential, so it never changes its
+      // sign; a growing one is linear (beside dT0 = 0 the pressure drop alone makes N large). Up to N² both are the same
+      const heat = (N: number) => (N < 1e-6 ? rate * (1 - N / 2) : rate * -Math.expm1(-N) / N);
+      let dQ = 0, s = rem, cross = false;
+      if (dT0 !== 0) {
+        if (Qb === 0) { cross = true; s = 0; }
+        else if (Qb === Qb) {
+          const dTb = Tb - (TB + sgnB * Qb / CB), N = (dT0 - dTb) / dT0 * (rate / Qb);
+          dQ = heat(N);
+          if (Math.abs(dQ) >= Math.abs(Qb) && dTb * dT0 > 0) {
+            dQ = Qb; cross = true;
+            s = rem * Math.min(1, N < 1e-6 ? 2 * Qb / rate / (1 + Math.sqrt(1 - 2 * N * Qb / rate)) : -Math.log(dTb / dT0) / N);
+          }
+        } else dQ = heat((dT0 - (st1.T - (TB + sgnB * dQ0 / CB))) / dT0 * (rate / dQ0));
+        if (!cross) {
+          // where the temperature of side A is not straight, the end can still land beyond TB: less heat, until it does not
+          const gap = (d: number) => (F.ph(p1, h - d / mA).T - (TB + sgnB * d / CB)) * Math.sign(dT0);
+          if (gap(dQ) < -1e-3) {
+            let lo = 0, hi = dQ;
+            for (let k = 0; k < 30; k++) { const d = (lo + hi) / 2, x = gap(d); if (x < 0) hi = d; else { lo = d; if (x < 1e-3) break; } }
+            dQ = lo;
+          }
+        }
+      }
+      if (s > 1e-9) q = Math.abs(dQ) / (dA * s);
+      // corrector: the end state with the averaged heat; friction at the mean of both ends
+      const hN = h - dQ / mA;
+      const stM = F.ph(p1, (h + hN) / 2);
+      const saM = sideA(c, stM, GA, q, heating, TB, Rb);
+      const dpfM = (sa.f + saM.f) / 2 * dz * s / a.Dh * GA * GA / (sa.rho + saM.rho);
+      // acceleration (homogeneous): G² Δ(1/ρ)
+      const pN = Math.max(1e3, p - dpfM);
+      const stN = F.ph(pN, hN);
+      const rhoN = stN.ph === 'tp' && stN.sat ? 1 / (stN.x / stN.sat.rhov + (1 - stN.x) / stN.sat.rhol) : stN.rho;
+      const rho0 = st.ph === 'tp' && st.sat ? 1 / (st.x / st.sat.rhov + (1 - st.x) / st.sat.rhol) : st.rho;
+      const dpAcc = GA * GA * (1 / rhoN - 1 / rho0);
+      const pE = Math.max(1e3, pN - dpAcc);
+      let stE = Math.abs(dpAcc) > 1 ? F.ph(pE, hN) : stN;
+      // a liquid that flashes on its pressure drop: the drop is too large for this flow
+      if (c.inp.kind === 'liq' && stE.ph === 'tp') throw new Error('err.dp');
+      // side B friction
+      dpB += hb.f * dz * s / a.Dh * GB * GB / (2 * b.rho);
+      // hold-up of side A in this part
+      charge += (stM.ph === 'tp' && stM.sat ? rhoCharge(stM.x, stM.sat) : stM.rho) * a.Vch / c.n * s * a.nA;
+      if (st.ph === 'tp' || (!cross && stE.ph === 'tp')) areaTP += dA * s;
+      sA += hA * s; sB += hB * s; sU += U * s; Qs += dQ;
+      if (parts === 0) xM = stM.x;
+      Q += dQ;
+      TB += sgnB * dQ / CB;
+      // a shooting guess far off can take side B out of its liquid range: stop, the sign of the residual is enough
+      if (!keep && (TB < c.TBmin || TB > c.TBmax)) return { TBend: TB, hOut: hN, pOut: pE, dp: pIn - pE, dpPort: 0, Q, pts, charge, hAsum, hBsum, dpB, pinch, areaTP };
+      if (cross && stE.sat) {
+        // the next part starts just behind the boundary
+        const up = dQ0 < 0, at = st.ph === 'tp' ? (up ? stE.sat.hv : stE.sat.hl) : (up ? stE.sat.hl : stE.sat.hv);
+        stE = F.ph(pE, at + (up ? 1 : -1));
+      }
+      h = hN; p = pE; st = stE;
+      rem -= s; parts++;
+      if (!cross) break;
     }
-    q = Math.abs(dQ) / dA;
-    // corrector: the end state with the averaged heat; friction at the mean of both ends
-    const hN = h - dQ / mA;
-    const stM = F.ph(p1, (h + hN) / 2);
-    const saM = sideA(c, stM, GA, q, heating, TB, Rb);
-    const dpfM = (sa.f + saM.f) / 2 * dz / a.Dh * GA * GA / (sa.rho + saM.rho);
-    // acceleration (homogeneous): G² Δ(1/ρ)
-    const pN = Math.max(1e3, p - dpfM);
-    const stN = F.ph(pN, hN);
-    const rhoN = stN.ph === 'tp' && stN.sat ? 1 / (stN.x / stN.sat.rhov + (1 - stN.x) / stN.sat.rhol) : stN.rho;
-    const rho0 = st.ph === 'tp' && st.sat ? 1 / (st.x / st.sat.rhov + (1 - st.x) / st.sat.rhol) : st.rho;
-    const dpAcc = GA * GA * (1 / rhoN - 1 / rho0);
-    const pE = Math.max(1e3, pN - dpAcc);
-    const stE = Math.abs(dpAcc) > 1 ? F.ph(pE, hN) : stN;
-    // a liquid that flashes on its pressure drop: the drop is too large for this flow
-    if (c.inp.kind === 'liq' && stE.ph === 'tp') throw new Error('err.dp');
-    // side B friction
-    dpB += hb.f * dz / a.Dh * GB * GB / (2 * b.rho);
-    // hold-up of side A in this segment
-    const stC = stM;
-    charge += (stC.ph === 'tp' && stC.sat ? rhoCharge(stC.x, stC.sat) : stC.rho) * a.Vch / c.n * a.nA;
-    if (st.ph === 'tp' || stE.ph === 'tp') areaTP += dA;
-    hAsum += hA; hBsum += hB;
-    if (keep) pts.push({ z: (i + 0.5) * dz, TA: (st.T + stE.T) / 2 - K, TB: TB + sgnB * dQ / (2 * c.mB * b.cp) - K, x: stM.x, p: (p + pE) / 2, hA, hB, U, q });
-    Q += dQ;
-    TB += sgnB * dQ / (c.mB * b.cp);
-    // a shooting guess far off can take side B out of its liquid range: stop, the sign of the residual is enough
-    if (!keep && (TB < c.TBmin || TB > c.TBmax)) return { TBend: TB, hOut: hN, pOut: pE, dp: pIn - pE, dpPort: 0, Q, pts, charge, hAsum, hBsum, dpB, pinch, areaTP };
-    h = hN; p = pE; st = stE;
+    hAsum += sA; hBsum += sB;
+    if (keep) pts.push({ z: (i + 0.5) * dz, TA: (T0 + st.T) / 2 - K, TB: (TB0 + TB) / 2 - K, x: parts > 1 ? F.ph((p0 + p) / 2, (h0 + h) / 2).x : xM, p: (p0 + p) / 2, hA: sA, hB: sB, U: sU, q: Math.abs(Qs) / dA });
   }
   pinch = Math.min(pinch, Math.abs(st.T - TB));
   // ports: 1.4 velocity heads at the mean density of inlet and outlet
@@ -433,11 +468,17 @@ export function solvePlate(inp: PlateInput): PlateResult {
     const pB = inp.sec.p ?? 3e5;
     const TBin = inp.sec.tIn + K;
     const cache = new Map<number, { rho: number; mu: number; k: number; cp: number }>();
-    const bProps = (T: number) => {
-      const key = Math.round(Math.min(TBmax, Math.max(TBmin, T)) * 20);
-      let v = cache.get(key);
-      if (!v) { const pr = S.propsPT(pB, key / 20); v = { rho: pr.rho, mu: pr.mu, k: pr.k, cp: pr.cp }; cache.set(key, v); }
+    // side B properties on a 0.05 K grid, linear between its nodes: taken at the nearest node they would step, and the
+    // shooting of the counterflow march turns a step of the viscosity into a jump of up to 0.2 K at the far end
+    type BP = { rho: number; mu: number; k: number; cp: number };
+    const node = (i: number): BP => {
+      let v = cache.get(i);
+      if (!v) { const pr = S.propsPT(pB, Math.min(TBmax, Math.max(TBmin, i / 20))); v = { rho: pr.rho, mu: pr.mu, k: pr.k, cp: pr.cp }; cache.set(i, v); }
       return v;
+    };
+    const bProps = (T: number): BP => {
+      const x = Math.min(TBmax, Math.max(TBmin, T)) * 20, i = Math.floor(x), w = x - i, a = node(i), b = node(i + 1), l = (u: number, v: number) => u + w * (v - u);
+      return { rho: l(a.rho, b.rho), mu: l(a.mu, b.mu), k: l(a.k, b.k), cp: l(a.cp, b.cp) };
     };
     // the liquid range of side B: above freezing (or the INCOMP minimum), below boiling at its pressure
     let TBmin = 273.16 + 0.05, TBmax = 600;
