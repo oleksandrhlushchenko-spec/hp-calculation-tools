@@ -5,7 +5,7 @@
   "scripts": {
     "build": "node tools/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "tsc --noEmit && node tools/test.mjs check plate_check mix_check shell_check shell_app_check frost_check dryer_check sub_check xout_check weave_check rev_check cascade_check hthp_check audit_check"
+    "test": "tsc --noEmit && node tools/test.mjs check plate_check mix_check shell_check shell_app_check frost_check dryer_check sub_check xout_check weave_check rev_check cascade_check hthp_check audit_check small_check"
   },
   "license": "MIT",
   "private": true,

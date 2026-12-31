@@ -10,16 +10,32 @@
 //           louvered fin-and-tube heat exchangers. Int. J. Heat Mass Transfer 42:1945–1956.
 //  wavy   - Wang C.C., Hwang Y.M., Lin Y.T. (2002) Empirical correlations for heat transfer and flow friction
 //           characteristics of herringbone wavy fin-and-tube heat exchangers. Int. J. Refrigeration 25:673–680.
+// Tubes under 6.9 mm of collar diameter (louver, slit, herringbone wavy): airsmall.ts.
 // Fin efficiency: Schmidt (1949) equivalent circular fin for hexagonal (staggered) plate fins, the form used by the
 // papers above to reduce their data. Wet fins: Threlkeld's enthalpy form, m² scaled by b/cp.
 // Pressure drop: Kays & London core equation; the papers' f already includes the entrance and exit losses.
 import type { CoilGeom, CoilAreas } from './geom';
+import { hasSmall, smallJF, smallMisfit } from './airsmall';
 
-export interface JF { j: number; f: number; warn: string[] }
+/** the correlation used: Wang et al. for tubes of 7 mm and more, or the ones for small tubes */
+export type AirCorr = 'wang' | 'small';
+export interface JF { j: number; f: number; warn: string[]; corr: AirCorr }
+type Raw = Omit<JF, 'corr'>;
+/** smallest collar diameter in the data of Wang et al., m */
+export const DC_WANG = 6.9e-3;
+
+/** choice of the air-side correlation: by hand (g.airCorr), otherwise the small-tube one when Dc is below the data of
+ *  Wang et al. and the geometry is inside its own data. Slit fins have the small-tube correlation only. */
+export function airCorrOf(g: CoilGeom, Dc: number): AirCorr {
+  if (g.fin === 'slit') return 'small';
+  if (!hasSmall(g) || g.airCorr === 'wang') return 'wang';
+  if (g.airCorr === 'small') return 'small';
+  return Dc < DC_WANG * 0.9999 && smallMisfit(g).length === 0 ? 'small' : 'wang';
+}
 
 const ln = Math.log;
 
-function plain(Re: number, g: CoilGeom, a: CoilAreas): JF {
+function plain(Re: number, g: CoilGeom, a: CoilAreas): Raw {
   const N = Math.min(g.Nr, 6), Dc = a.Dc, Dh = a.Dh, Pt = g.Pt, Pl = g.Pl, Fp = g.Fp, lnRe = ln(Re);
   let j: number;
   if (N < 2) {
@@ -41,7 +57,7 @@ function plain(Re: number, g: CoilGeom, a: CoilAreas): JF {
   return { j, f, warn };
 }
 
-function louver(Re: number, g: CoilGeom, a: CoilAreas): JF {
+function louver(Re: number, g: CoilGeom, a: CoilAreas): Raw {
   const N = Math.min(g.Nr, 6), Dc = a.Dc, Dh = a.Dh, Pt = g.Pt, Pl = g.Pl, Fp = g.Fp, Lp = g.Lp!, Lh = g.Lh!, lnRe = ln(Re);
   let j: number;
   if (Re < 1000) {
@@ -77,7 +93,7 @@ function louver(Re: number, g: CoilGeom, a: CoilAreas): JF {
   return { j, f, warn };
 }
 
-function wavy(Re: number, g: CoilGeom, a: CoilAreas): JF {
+function wavy(Re: number, g: CoilGeom, a: CoilAreas): Raw {
   const N = Math.min(g.Nr, 6), Dc = a.Dc, Dh = a.Dh, Pt = g.Pt, Pl = g.Pl, fs = g.Fp - g.tf, lnRe = ln(Re);
   const tan = g.Pd! / g.Xf!;
   let j: number, f: number;
@@ -114,18 +130,24 @@ function rng(w: string[], k: string, v: number, lo: number, hi: number) {
   if (!(v >= lo * 0.999 && v <= hi * 1.001)) w.push(k);
 }
 
-/** j and f at the Reynolds number based on the collar diameter and the maximum mass velocity */
-export function jf(Re: number, g: CoilGeom, a: CoilAreas): JF {
+/** j and f at the Reynolds number based on the collar diameter and the maximum mass velocity; nu: kinematic viscosity
+ *  of the air, m²/s (only for the velocity range of the small-tube correlations) */
+export function jf(Re: number, g: CoilGeom, a: CoilAreas, nu?: number): JF {
+  if (airCorrOf(g, a.Dc) === 'small') {
+    const r = smallJF(Re, g, a, nu);
+    if (!(r.j > 0 && r.f > 0 && Number.isFinite(r.j) && Number.isFinite(r.f))) throw new Error('err.airjf');
+    return { j: r.j, f: r.f, warn: r.warn.map(k => 's.' + k), corr: 'small' };
+  }
   const one = (R: number) => (g.fin === 'louver' ? louver(R, g, a) : g.fin === 'wavy' ? wavy(R, g, a) : plain(R, g, a));
   // below the data (Re 300) the fitted exponents run out of their domain (wavy: (ln Re − 5.26)^0.245 is NaN below
   // Re 192; louver: (ln Re − 4)^−1.093 below Re 55): from the value at Re 300, laminar trends j ~ Re^−0.5, f ~ Re^−1
   // (the range warning stays on)
   const R0 = 300;
-  let r: JF;
+  let r: Raw;
   if (Re < R0) { const b = one(R0); r = { j: b.j * (Re / R0) ** -0.5, f: b.f * (Re / R0) ** -1, warn: b.warn.includes('Re') ? b.warn : [...b.warn, 'Re'] }; }
   else r = one(Re);
   if (!(r.j > 0 && r.f > 0 && Number.isFinite(r.j) && Number.isFinite(r.f))) throw new Error('err.airjf');
-  return r;
+  return { ...r, corr: 'wang' };
 }
 
 /** Schmidt equivalent-fin parameter φ for plate fins on a staggered bank (one row: the rectangular form) */

@@ -26,7 +26,7 @@ export interface MicroFin {
   /** number of fins */ nf: number;
   /** fin apex (included) angle, degrees */ apex: number;
   /** fin tip thickness, m (0: sharp) */ tt?: number;
-  /** helix angle, degrees (shown only; the NIST correlations do not use it) */ helix?: number;
+  /** helix angle, degrees (Cavallini 2009, Diani 2014; the NIST correlations do not use it) */ helix?: number;
 }
 export interface LowFin {
   /** fins per metre */ fpm: number;
@@ -74,6 +74,14 @@ export interface ShellAreas {
 }
 
 const rad = (d: number) => d * Math.PI / 180;
+/** micro-fin tube of the root diameter Di (NIST TN 2224 eqs. 1, 4, 5): actual inner perimeter, flow area, hydraulic
+ *  diameter; pitchLeft: the root length left between two fins (≤ 0: the fins overlap) */
+export function microGeom(Di: number, m: MicroFin): { aiL: number; Aca: number; Dh: number; pitchLeft: number } {
+  const tt = m.tt ?? 0, tb = tt + 2 * m.e * Math.tan(rad(m.apex) / 2);
+  const aiL = 2 * m.nf * Math.sqrt(m.e * m.e + ((tb - tt) / 2) ** 2) + Math.PI * Di - m.nf * (tb - tt);
+  const Aca = Math.PI * Di * Di / 4 - m.nf * m.e * (tt + tb) / 2;
+  return { aiL, Aca, Dh: 4 * Aca / aiL, pitchLeft: Math.PI * Di / m.nf - tb };
+}
 /** pitch normal and parallel to the cross flow, and the effective pitch of the narrowest gaps */
 function pitches(g: ShellGeom): { Pn: number; Pp: number; Peff: number; C1: number } {
   const P = g.Pt;
@@ -142,10 +150,7 @@ export function shellAreas(g: ShellGeom): ShellAreas {
   // inside: actual perimeter, flow area and hydraulic diameter (NIST TN 2224 eqs. 1, 4, 5)
   let aiL = Math.PI * Di, Aca = Math.PI * Di * Di / 4, Dh = Di;
   if (g.inner === 'microfin' && g.mf) {
-    const m = g.mf, tt = m.tt ?? 0, tb = tt + 2 * m.e * Math.tan(rad(m.apex) / 2);
-    aiL = 2 * m.nf * Math.sqrt(m.e * m.e + ((tb - tt) / 2) ** 2) + Math.PI * Di - m.nf * (tb - tt);
-    Aca = Math.PI * Di * Di / 4 - m.nf * m.e * (tt + tb) / 2;
-    Dh = 4 * Aca / aiL;
+    ({ aiL, Aca, Dh } = microGeom(Di, g.mf));
   }
   // baffles
   const fit = g.Lbi === undefined && g.Lbo === undefined;

@@ -12,11 +12,13 @@
 // next row. The row-to-row coupling is solved by repeated passes until the air temperatures settle.
 // A segment in which the fluid crosses a phase boundary is split at the boundary.
 import { areas, geomErrors, type CoilGeom, type CoilAreas } from './geom';
-import { jf, schmidtPhi, finEff, surfEff, airDp } from './airside';
+import { jf, schmidtPhi, finEff, surfEff, airDp, DC_WANG, type AirCorr } from './airside';
+import { smallMisfit } from './airsmall';
 import { flowRoot, errCode, errText, FAIL, type Trial } from './flow';
 import { fBoilMix, hCondMix } from './glide';
 import { getFluid, molarMass, type Fluid, type FState, type FluidSpec } from './fluid';
-import { hSingle, hEvap, hCond, hSuper, dpdzTP, dpdzSP, momFlux, rhoCharge, type EvapCorr, type CondCorr, type NbFloor } from './refside';
+import { hSingle, hEvap, hCond, hSuper, dpdzTP, dpdzSP, momFlux, rhoCharge, type EvapCorr, type CondCorr, type NbFloor,
+  hMicroSingle, hEvapMicro, hCondMicro, dpMicro, microRange, microGeomRange, type MicroTube } from './refside';
 import * as AIR from './air';
 
 export type Kind = 'evap' | 'cond' | 'gc' | 'liq';
@@ -68,7 +70,7 @@ export interface CoilResult {
   ok: boolean; err?: string; warn: string[];
   a: CoilAreas;
   m: number; Q: number; Qsens: number; Qlat: number; /** heat of the frost deposit in Q (not in the air enthalpy change), W */ Qfus?: number; cond: number /* kg/h */;
-  air: { mDry: number; vFace: number; vMax: number; G: number; Re: number; j: number; f: number; ho: number; etaF: number; eta0: number; dp: number;
+  air: { mDry: number; vFace: number; vMax: number; G: number; Re: number; j: number; f: number; ho: number; etaF: number; eta0: number; dp: number; corr: AirCorr;
     tIn: number; wIn: number; rhIn: number; tOut: number; wOut: number; rhOut: number; hIn: number; hOut: number; tDewIn: number };
   ref: { pIn: number; pOut: number; tIn: number; tOut: number; hIn: number; hOut: number; xIn: number; xOut: number;
     sh: number; sc: number; dp: number; G: number; hiMean: number; charge: number; tSatIn: number; tSatOut: number; glide: number; phOut: string };
@@ -94,6 +96,8 @@ interface Ctx {
   nb: NbFloor;
   /** per row in the air direction: air-side coefficient, surface effectiveness, frost resistance (m²K/W on Ao) */
   hoR: number[]; eta0R: number[]; rfR: number[];
+  /** micro-fin tube (undefined: smooth) and the parameters met outside the data of its correlations */
+  mt?: MicroTube; mtOut: Set<string>;
   /** the row of the segment being solved */
   row: number;
   /** frost deposition per row, filled in the final pass: kg/s for one circuit, Σ tFs·dm, Σ tWall·dm */
@@ -115,6 +119,20 @@ function effCross(NTUbase: number, Ca: number, Cr: number): { eps: number; Cmin:
 /** inside coefficient for the state st at the heat flux q (W/m², positive into the fluid) */
 function hInside(c: Ctx, st: FState, G: number, q: number, tWallGuess: number): number {
   const D = c.a.Di, k = c.inp.kRef ?? 1;
+  if (c.mt) {
+    const t = c.mt, Gn = G * c.a.Aci / (Math.PI * D * D / 4);
+    if (st.ph === 'tp') {
+      const s = st.sat!, single = (g: number) => hMicroSingle(g, t, s.muv, s.kv, s.cpv);
+      for (const v of microRange(q >= 0 ? 'b' : 'c', G, t, s, c.F.pc)) c.mtOut.add(v);
+      if (q >= 0) return k * hEvapMicro(st.x, G, Gn, t, s, q, c.F.pc);
+      const hc = hCondMicro(st.x, G, isFinite(tWallGuess) ? st.T - tWallGuess : 3, t, s, c.F.pc);
+      return k * (s.glide > 0.05 ? hCondMix(hc, single(Math.max(Gn * st.x, 1e-3)), st.x, s) : hc);
+    }
+    if (st.ph === 'sc' && isFinite(tWallGuess) && Math.abs(tWallGuess - st.T) > 0.05) {
+      try { const w = c.F.propsPT(st.p, tWallGuess); return k * hSuper(Gn, D, st, w) * hMicroSingle(Gn, t, st.mu, st.k, st.cp) / hSingle(Gn, D, st.mu, st.k, st.cp); } catch { /* bulk */ }
+    }
+    return k * hMicroSingle(Gn, t, st.mu, st.k, st.cp);
+  }
   if (st.ph === 'tp') {
     const s = st.sat!;
     if (q >= 0) { c.nb.pr = st.p / c.F.pc; const he = hEvap(st.x, G, D, s, q, c.inp.evapCorr, c.nb); return k * he * fBoilMix(he, q, s); }
@@ -131,7 +149,7 @@ function hInside(c: Ctx, st: FState, G: number, q: number, tWallGuess: number): 
 const L_ICE = 333.5e3, C_ICE = 2050;
 /** one segment of area share frac (0…1] of a full segment */
 function segment(c: Ctx, st: FState, m: number, tA: number, wA: number, frac: number): SegOut & { out: FState | null; tWall: number; tFs: number } {
-  const G = m / (Math.PI * c.a.Di * c.a.Di / 4);
+  const G = m / c.a.Aci;
   const Ao = c.AoSeg * frac, Ai = c.AiSeg * frac, mA = c.mAseg * frac, L = c.Lseg * frac;
   const cpa = AIR.cpOf(wA), Ca = mA * cpa;
   const ho = c.hoR[c.row], Rf = c.rfR[c.row] / Ao;
@@ -220,12 +238,13 @@ function segment(c: Ctx, st: FState, m: number, tA: number, wA: number, frac: nu
     const s = st.sat ?? outSt!.sat!;
     const x1 = Math.min(Math.max(st.x, 0), 1), x2 = Math.min(Math.max(outSt ? outSt.x : x1, 0), 1);
     const xm = (x1 + x2) / 2;
-    dp = dpdzTP(xm, G, c.a.Di, s) * L + G * G * (momFlux(x2, s) - momFlux(x1, s));
+    if (c.mt) { const d = dpMicro(x1, x2, L, G, c.mt, s, c.F.pc); dp = d.fric + d.acc; }
+    else dp = dpdzTP(xm, G, c.a.Di, s) * L + G * G * (momFlux(x2, s) - momFlux(x1, s));
     charge = rhoCharge(xm, s) * c.Vseg * frac;
   } else {
     const rhoM = outSt ? 2 / (1 / st.rho + 1 / outSt.rho) : st.rho;
     const mid = { ...st, rho: rhoM };
-    dp = dpdzSP(G, c.a.Di, mid) * L + (outSt ? G * G * (1 / outSt.rho - 1 / st.rho) : 0);
+    dp = dpdzSP(G, c.a.DhI, mid) * L + (outSt ? G * G * (1 / outSt.rho - 1 / st.rho) : 0);
     charge = rhoM * c.Vseg * frac;
   }
   const pOut = st.p - dp;
@@ -572,6 +591,7 @@ export function solveCoil(inp: CoilInput): CoilResult {
         AoSeg: a.Ao / a.tubes / nseg, AiSeg: a.Ai / a.tubes / nseg, Lseg: g.L / nseg,
         Rw: Math.log(g.Do / a.Di) / (2 * Math.PI * g.kTube * g.L / nseg), Vseg: a.Vi / a.tubes / nseg,
         wet: inp.kind === 'evap' || inp.kind === 'liq', pInMax, tsFrost: Infinity, nb: { pr: 0, M: molarMass(F) },
+        mt: g.inner === 'microfin' && g.mf ? { Di: a.Di, Dh: a.DhI, Aca: a.Aci, ratio: a.aiRatio, mf: g.mf, cond: g.mfCond, dp: g.mfDp } : undefined, mtOut: new Set<string>(),
       };
     };
     let pInMax = Infinity;
@@ -690,7 +710,7 @@ export function solveCoil(inp: CoilInput): CoilResult {
       m = best.m; sol = best.r.s;
     }
     // final pass with the profile kept
-    c.tsFrost = Infinity; c.nb.hit = false;
+    c.tsFrost = Infinity; c.nb.hit = false; c.mtOut.clear();
     c.frostAcc = { dm: new Array(g.Nr).fill(0), tFs: new Array(g.Nr).fill(0), tW: new Array(g.Nr).fill(0) };
     sol = solveAt(c, m / g.Nc, hIn, pFix, { air: sol.air, dp: sol.dp }, true);
     if (!sol.conv) return empty('err.conv');
@@ -717,8 +737,10 @@ export function solveCoil(inp: CoilInput): CoilResult {
     const Qlat = cond * HFG + po.qFus * g.Nc;
     // air-side numbers for the report
     const muA = AIR.muAir((inp.air.t + out.t) / 2), Re = Gmax * a.Dc / muA;
-    const J = jf(Re, g, a);
+    const J = jf(Re, g, a, muA / AIR.rhoOf(inp.air.t, wIn, pAtm));
     for (const k of J.warn) warn.push('w.range.' + k);
+    // small tubes left to Wang et al. by the automatic choice: say why
+    if (J.corr === 'wang' && (g.airCorr ?? 'auto') === 'auto' && a.Dc < DC_WANG * 0.999) warn.push(g.fin === 'plain' ? 'w.air.plain' : 'w.air.nosmall:' + smallMisfit(g).join(','));
     const etaF = finEff(c.ho, g, a.Dc, c.phi), eta0 = c.eta0;
     const rhoIn = AIR.rhoOf(inp.air.t, wIn, pAtm), rhoOut = AIR.rhoOf(out.t, out.w, pAtm);
     // with frost: the mean of the drops of coils frosted as each row (the rows in series share the depth)
@@ -741,6 +763,7 @@ export function solveCoil(inp: CoilInput): CoilResult {
     if (inp.kind === 'cond' && stOut.ph !== 'l') warn.push('w.cdnosc');
     if (po.pOut <= 0 || stOut.T < 100) warn.push('w.dp');
     if (c.nb.hit) warn.push('w.nbfloor');
+    if (c.mt) { const o = new Set([...c.mtOut, ...(inp.kind === 'evap' || inp.kind === 'cond' ? microGeomRange(c.mt, inp.kind === 'evap' ? 'b' : 'c') : [])]); if (o.size) warn.push('w.mf.range:' + [...o].join(', ')); }
     if (sol.cyc && sol.cyc > 5e-4) warn.push('w.cyc:' + (sol.cyc * 100).toFixed(2));
     if ((inp.kind === 'evap' || inp.kind === 'liq') && (out.t < 0.5 || c.tsFrost < 0)) warn.push('w.frost');
     // a limit cycle accepted as settled must close the balance: air side = refrigerant side (the condensate
@@ -751,11 +774,11 @@ export function solveCoil(inp: CoilInput): CoilResult {
     void tubesPerCirc;
     return {
       ok: true, warn, a, m, Q, Qsens: Q - Qlat, Qlat, Qfus: po.qFus * g.Nc, cond: cond * 3600,
-      air: { mDry, vFace, vMax: Gmax / rhoIn, G: Gmax, Re, j: J.j, f: J.f, ho: c.ho, etaF, eta0, dp: dpAir,
+      air: { mDry, vFace, vMax: Gmax / rhoIn, G: Gmax, Re, j: J.j, f: J.f, ho: c.ho, etaF, eta0, dp: dpAir, corr: J.corr,
         tIn: inp.air.t, wIn, rhIn: inp.air.rh, tOut: out.t, wOut: out.w, rhOut: AIR.rhOf(out.t, out.w, pAtm),
         hIn: AIR.hOf(inp.air.t, wIn), hOut: AIR.hOf(out.t, out.w), tDewIn: AIR.tDew(wIn, pAtm) },
       ref: { pIn: sol.pIn, pOut: po.pOut, tIn: stIn.T - K, tOut: stOut.T - K, hIn, hOut: po.hOut, xIn: stIn.x, xOut: stOut.x,
-        sh, sc, dp: sol.pIn - po.pOut, G: m / g.Nc / (Math.PI * a.Di * a.Di / 4), hiMean, charge: po.charge * g.Nc,
+        sh, sc, dp: sol.pIn - po.pOut, G: m / g.Nc / a.Aci, hiMean, charge: po.charge * g.Nc,
         tSatIn: sIn ? (inp.kind === 'cond' ? sIn.Tv : sIn.Tl) - K : NaN, tSatOut: sOut ? (inp.kind === 'evap' ? sOut.Tv : sOut.Tl) - K : NaN, glide: (inp.kind === 'evap' ? sOut : sIn)?.glide ?? 0, phOut: stOut.ph },
       UA, wetShare: po.Q !== 0 ? po.wetQ / po.Q : 0, tubes: po.tubes, profile: po.profile, passes: sol.passes, evals, frostRows: fRows,
     };

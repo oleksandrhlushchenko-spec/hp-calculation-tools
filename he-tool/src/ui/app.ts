@@ -4,7 +4,8 @@ import { solveCoil, type CoilInput, type CoilResult, type Kind } from '../core/c
 import { initCP } from '../core/cp';
 import type { FluidSpec } from '../core/fluid';
 import { withCP } from '../core/fluid';
-import type { FinType } from '../core/geom';
+import type { FinType, MfCond, MfDp } from '../core/geom';
+import { DC_WANG, type AirCorr } from '../core/airside';
 import { t, num, setLang, type Lang } from './i18n';
 import { esc } from './plot';
 import { coilSvg, profilePlots } from './draw';
@@ -38,7 +39,12 @@ export interface Inputs {
   tgt: Tgt; sh: number; sc: number; tOut: number; mKgH: number; xOut: number;
   airT: number; airRH: number; airV: number; pAtm: number;
   preset: string; Do: number; tw: number; Pt: number; Pl: number; Nt: number; Nr: number; L: number; Fp: number; tf: number;
-  fin: FinType; Lp: number; Lh: number; Pd: number; Xf: number; finMat: 'al' | 'cu'; tubeMat: 'cu' | 'al' | 'ss'; Nc: number; arr: 'counter' | 'parallel'; circ: 'rows' | 'weave'; weaveN: number;
+  fin: FinType; Lp: number; Lh: number; Pd: number; Xf: number;
+  /** louvers per side of the tube, slits per row, slit height (mm), air-side correlation; inside of the coil tube:
+   *  micro-fin height (mm), number, apex and helix angle (°), its condensation and two-phase Δp correlations */
+  Nl: number; Ns: number; Sh: number; airCorr: 'auto' | AirCorr;
+  cIn: 'smooth' | 'microfin'; mE: number; mNf: number; mApex: number; mHel: number; mfCond: MfCond; mfDp: MfDp;
+  finMat: 'al' | 'cu'; tubeMat: 'cu' | 'al' | 'ss'; Nc: number; arr: 'counter' | 'parallel'; circ: 'rows' | 'weave'; weaveN: number;
   nseg: number; evapCorr: 'shah' | 'gw'; condCorr: 'cav' | 'shah'; kAir: number; kRef: number;
   hx: Hx;
   sFluid: string; sGlyc: number; sT: number; sV: number; sP: number;
@@ -75,7 +81,9 @@ export const DEFAULTS: Inputs = {
   tgt: 'sh', sh: 5, sc: 3, tOut: 35, mKgH: 200, xOut: 0.9,
   airT: 27, airRH: 50, airV: 4000, pAtm: 101.325,
   preset: '38', Do: 9.52, tw: 0.35, Pt: 25.4, Pl: 22, Nt: 24, Nr: 4, L: 1000, Fp: 2.1, tf: 0.12,
-  fin: 'louver', Lp: 2.4, Lh: 1.4, Pd: 1.08, Xf: 4.58, finMat: 'al', tubeMat: 'cu', Nc: 8, arr: 'counter', circ: 'rows', weaveN: 2,
+  fin: 'louver', Lp: 2.4, Lh: 1.4, Pd: 1.08, Xf: 4.58, Nl: 4, Ns: 4, Sh: 0.65, airCorr: 'auto',
+  cIn: 'smooth', mE: 0.15, mNf: 40, mApex: 40, mHel: 18, mfCond: 'auto', mfDp: 'auto',
+  finMat: 'al', tubeMat: 'cu', Nc: 8, arr: 'counter', circ: 'rows', weaveN: 2,
   nseg: 6, evapCorr: 'shah', condCorr: 'cav', kAir: 1, kRef: 1,
   hx: 'air',
   sFluid: 'Water', sGlyc: 30, sT: 12, sV: 1.71, sP: 3,
@@ -116,7 +124,9 @@ const PL_PRESETS: Record<string, { name: string; L: number; W: number; b: number
 };
 const PL_K: Record<string, number> = { ss: 16, ti: 21 };
 /** typical tube patterns: outer diameter, wall, Pt, Pl, fin thickness */
-const PRESETS: Record<string, { name: string; Do: number; tw: number; Pt: number; Pl: number; tf: number }> = {
+const PRESETS: Record<string, { name: string; Do: number; tw: number; Pt: number; Pl: number; tf: number; fin?: Partial<Inputs> }> = {
+  // tube pattern and louvers of a tested coil, Nasuta (2017), Table 10, No. 13
+  '5': { name: '5 мм · 19 × 13,6', Do: 5, tw: 0.2, Pt: 19, Pl: 13.6, tf: 0.1, fin: { Fp: 1.2, Lp: 1.2, Lh: 0.66, Pd: 0.8, Xf: 3.4 } },
   '7': { name: '7 мм · 21 × 12,7', Do: 7, tw: 0.27, Pt: 21, Pl: 12.7, tf: 0.1 },
   '38': { name: '3/8″ · 25,4 × 22', Do: 9.52, tw: 0.35, Pt: 25.4, Pl: 22, tf: 0.12 },
   '12': { name: '1/2″ · 31,75 × 27,5', Do: 12.7, tw: 0.41, Pt: 31.75, Pl: 27.5, tf: 0.15 },
@@ -226,7 +236,8 @@ export function toCore(i: Inputs): CoilInput {
   const target = i.tgt === 'm' ? { by: 'm' as const } : i.tgt === 'sh' ? { by: 'sh' as const, v: i.sh } : i.tgt === 'x' ? { by: 'x' as const, v: i.xOut } : i.tgt === 'sc' ? { by: 'sc' as const, v: i.sc } : { by: 'tout' as const, v: i.tOut };
   return {
     geom: { Do: i.Do / 1e3, tw: i.tw / 1e3, Pt: i.Pt / 1e3, Pl: i.Pl / 1e3, Nt: i.Nt, Nr: i.Nr, L: i.L / 1e3, Fp: i.Fp / 1e3, tf: i.tf / 1e3, fin: i.fin,
-      Lp: i.Lp / 1e3, Lh: i.Lh / 1e3, Pd: i.Pd / 1e3, Xf: i.Xf / 1e3, kFin: K_MAT[i.finMat], kTube: K_MAT[i.tubeMat], rhoFin: RHO_MAT[i.finMat], rhoTube: RHO_MAT[i.tubeMat], Nc: i.Nc },
+      Lp: i.Lp / 1e3, Lh: i.Lh / 1e3, Pd: i.Pd / 1e3, Xf: i.Xf / 1e3, Nl: Math.round(i.Nl), Ns: Math.round(i.Ns), Sh: i.Sh / 1e3, airCorr: i.airCorr,
+      inner: i.cIn, mf: i.cIn === 'microfin' ? { e: i.mE / 1e3, nf: Math.round(i.mNf), apex: i.mApex, helix: i.mHel } : undefined, mfCond: i.mfCond, mfDp: i.mfDp, kFin: K_MAT[i.finMat], kTube: K_MAT[i.tubeMat], rhoFin: RHO_MAT[i.finMat], rhoTube: RHO_MAT[i.tubeMat], Nc: i.Nc },
     air: { t: i.airT, rh: i.airRH / 100, V: i.airV, p: i.pAtm * 1e3 },
     fluid, kind: i.kind === 'casc' ? 'cond' : i.kind, te: i.te, tLiq: i.inMode === 'tliq' ? i.tLiq : undefined, xIn: i.xIn, tc: i.tc, tIn: i.tIn, pIn: i.pIn * 1e5,
     m: i.mKgH / 3600, target, arrangement: i.arr, revOrder: i.revO, weave: i.circ === 'weave' ? i.weaveN : 0, nseg: i.nseg, evapCorr: i.evapCorr, condCorr: i.condCorr, kAir: i.kAir, kRef: i.kRef,
@@ -297,6 +308,9 @@ interface Field { k: keyof Inputs; label: string; min: number; max: number; step
 interface Seg { key: keyof Inputs; opts: [string, string][]; label?: string; when?: (i: Inputs) => boolean }
 interface Group { g: string; items: (Field | Seg | 'fluid' | 'preset' | 'sfluid' | 'plpre' | 'stpre' | 'gfluid' | 'cfluid' | 'hfluid' | 'bfluid')[]; hx?: Hx[]; when?: (i: Inputs) => boolean }
 const isK = (...k: UKind[]) => (i: Inputs) => k.includes(i.kind);
+const mfOn = (i: Inputs) => i.cIn === 'microfin';
+/** the small-tube louver correlation is asked for or possible */
+const smallOf = (i: Inputs) => i.airCorr === 'small' || (i.airCorr === 'auto' && i.Do + 2 * i.tf < DC_WANG * 1e3);
 const isSeg = (x: Field | Seg | string): x is Seg => typeof x === 'object' && 'opts' in x;
 const GROUPS: Group[] = [
   { g: 'g.dry', hx: ['dry'], items: [
@@ -345,11 +359,18 @@ const GROUPS: Group[] = [
     { k: 'Pt', label: 'f.Pt', min: 5, max: 80, step: 0.05, unit: 'u.mm', dec: 2 }, { k: 'Pl', label: 'f.Pl', min: 5, max: 80, step: 0.05, unit: 'u.mm', dec: 2 },
     { k: 'Nt', label: 'f.Nt', min: 1, max: 200, step: 1, unit: 'u.pcs', dec: 0 }, { k: 'Nr', label: 'f.Nr', min: 1, max: 20, step: 1, unit: 'u.pcs', dec: 0 },
     { k: 'L', label: 'f.L', min: 50, max: 10000, step: 10, unit: 'u.mm', dec: 0 },
-    { key: 'fin', opts: [['plain', 'fin.plain'], ['louver', 'fin.louver'], ['wavy', 'fin.wavy']], label: 'f.fin' },
+    { key: 'fin', opts: [['plain', 'fin.plain'], ['louver', 'fin.louver'], ['slit', 'fin.slit'], ['wavy', 'fin.wavy']], label: 'f.fin' },
     { k: 'Fp', label: 'f.Fp', min: 0.8, max: 15, step: 0.05, unit: 'u.mm', dec: 2 }, { k: 'tf', label: 'f.tf', min: 0.05, max: 1, step: 0.01, unit: 'u.mm', dec: 2 },
     { k: 'Lp', label: 'f.Lp', min: 0.5, max: 6, step: 0.05, unit: 'u.mm', dec: 2, when: i => i.fin === 'louver' }, { k: 'Lh', label: 'f.Lh', min: 0.2, max: 3, step: 0.05, unit: 'u.mm', dec: 2, when: i => i.fin === 'louver' },
+    { k: 'Nl', label: 'f.Nl', min: 1, max: 12, step: 1, unit: 'u.pcs', dec: 0, when: i => i.fin === 'louver' && smallOf(i) },
+    { k: 'Ns', label: 'f.Ns', min: 1, max: 12, step: 1, unit: 'u.pcs', dec: 0, when: i => i.fin === 'slit' }, { k: 'Sh', label: 'f.Sh', min: 0.1, max: 3, step: 0.05, unit: 'u.mm', dec: 2, when: i => i.fin === 'slit' },
     { k: 'Pd', label: 'f.Pd', min: 0.2, max: 4, step: 0.02, unit: 'u.mm', dec: 2, when: i => i.fin === 'wavy' }, { k: 'Xf', label: 'f.Xf', min: 1, max: 15, step: 0.05, unit: 'u.mm', dec: 2, when: i => i.fin === 'wavy' },
     { key: 'finMat', opts: [['al', 'mat.al'], ['cu', 'mat.cu']], label: 'f.finMat' }, { key: 'tubeMat', opts: [['cu', 'mat.cu'], ['al', 'mat.al'], ['ss', 'mat.ss']], label: 'f.tubeMat' },
+    { key: 'cIn', opts: [['smooth', 'st.smooth'], ['microfin', 'st.mf']], label: 'f.cIn' },
+    { k: 'mE', label: 'f.stE', min: 0.03, max: 1, step: 0.01, unit: 'u.mm', dec: 2, when: mfOn },
+    { k: 'mNf', label: 'f.stNf', min: 8, max: 120, step: 1, unit: 'u.pcs', dec: 0, when: mfOn },
+    { k: 'mApex', label: 'f.stApex', min: 5, max: 90, step: 1, unit: '°', dec: 0, when: mfOn },
+    { k: 'mHel', label: 'f.mHel', min: 0, max: 45, step: 1, unit: '°', dec: 0, when: mfOn },
     { k: 'Nc', label: 'f.Nc', min: 1, max: 200, step: 1, unit: 'u.pcs', dec: 0 },
     { key: 'arr', opts: [['counter', 'arr.counter'], ['parallel', 'arr.parallel']], label: 'f.arr' },
     { key: 'circ', opts: [['rows', 'circ.rows'], ['weave', 'circ.weave']], label: 'f.circ', when: i => (i.hx === 'air' || i.hx === 'dry') && i.Nr >= 2 },
@@ -456,8 +477,11 @@ const GROUPS: Group[] = [
   ] },
   { g: 'g.calc', hx: ['air', 'dry'], items: [
     { k: 'nseg', label: 'f.nseg', min: 1, max: 40, step: 1, unit: '', dec: 0 },
-    { key: 'evapCorr', opts: [['shah', 'c.shah'], ['gw', 'c.gw']], label: 'f.evapCorr', when: isK('evap') },
-    { key: 'condCorr', opts: [['cav', 'c.cav'], ['shah', 'c.shah79']], label: 'f.condCorr', when: isK('cond') },
+    { key: 'evapCorr', opts: [['shah', 'c.shah'], ['gw', 'c.gw']], label: 'f.evapCorr', when: i => i.kind === 'evap' && !mfOn(i) },
+    { key: 'condCorr', opts: [['cav', 'c.cav'], ['shah', 'c.shah79']], label: 'f.condCorr', when: i => i.kind === 'cond' && !mfOn(i) },
+    { key: 'airCorr', opts: [['auto', 'c.auto'], ['wang', 'c.wang'], ['small', 'c.small']], label: 'f.airCorr', when: i => i.fin === 'louver' || i.fin === 'wavy' },
+    { key: 'mfCond', opts: [['auto', 'c.auto'], ['cav', 'c.cav09'], ['nist', 'c.nist']], label: 'f.condCorr', when: i => mfOn(i) && (i.kind === 'cond' || i.hx === 'dry' || i.rvOn === 'on') },
+    { key: 'mfDp', opts: [['auto', 'c.auto'], ['diani', 'c.diani'], ['choi', 'c.choi']], label: 'f.mfDp', when: i => mfOn(i) && (i.kind === 'evap' || i.kind === 'cond' || i.hx === 'dry') },
     { k: 'kAir', label: 'f.kAir', min: 0.2, max: 5, step: 0.05, unit: '', dec: 2 }, { k: 'kRef', label: 'f.kRef', min: 0.2, max: 5, step: 0.05, unit: '', dec: 2 },
   ] },
 ];
@@ -837,9 +861,13 @@ function render(): void {
 }
 /** numbers inside an error/warning argument in the page's number format */
 const fmtArg = (a: string) => esc(a).replace(/-?\d+(?:\.\d+)?/g, x => num(parseFloat(x), x.includes('.') ? 1 : 0));
+/** names of the parameters in the range warnings of the small-tube correlations */
+const SM_NAME: Record<string, string> = { PlDo: 'Pl/Do', PtDo: 'Pt/Do', PtPl: 'Pt/Pl', tan: 'Pd/Xf', Sh: 'Sh/(Fp − tf)' };
+const smNames = (k: string[]) => k.map(x => (x === 'u' ? t('w.rg.u') : SM_NAME[x] ?? x)).join(', ');
 function warnList(warn: string[]): string[] {
-  const rng = warn.filter(w => w.startsWith('w.range.')).map(w => w.slice(8));
-  const list = warn.filter(w => !w.startsWith('w.range.')).map(w => { const k = w.split(':')[0]; return t(k).replace('{v}', fmtArg(w.slice(k.length + 1))); });
+  const all = warn.filter(w => w.startsWith('w.range.')).map(w => w.slice(8)), rng = all.filter(k => !k.startsWith('s.')), sm = all.filter(k => k.startsWith('s.')).map(k => k.slice(2));
+  const list = warn.filter(w => !w.startsWith('w.range.')).map(w => { const k = w.split(':')[0], a = w.slice(k.length + 1); return t(k).replace('{v}', k === 'w.air.nosmall' ? smNames(a.split(',')) : fmtArg(a)); });
+  if (sm.length) list.push(`${t('w.range.small')}: ${smNames(sm)}`);
   if (rng.length) list.push(`${t('w.range')}: ${rng.join(', ')}`);
   return list;
 }
@@ -1002,10 +1030,10 @@ function geoTab(r: CoilResult, i: Inputs): string {
     + kv('geo.Ao', `${num(a.Ao, 2)} ${t('u.m2')}`) + kv('geo.Af', `${num(a.Af, 2)} ${t('u.m2')} (${num(a.finShare * 100, 1)} %)`) + kv('geo.Ai', `${num(a.Ai, 3)} ${t('u.m2')}`) + kv('geo.ratio', num(a.Ao / a.Ai, 1))
     + kv('geo.Dc', `${num(a.Dc * 1e3, 2)} ${t('u.mm')}`) + kv('geo.Dh', `${num(a.Dh * 1e3, 2)} ${t('u.mm')}`) + kv('geo.sigma', num(a.sigma, 3)) + kv('geo.fpi', num(25.4 / i.Fp, 1))
     + kv('geo.Vi', `${num(a.Vi * 1e3, 2)} л`) + (i.hx === 'air' && (i.kind === 'evap' || i.kind === 'liq') && i.dfM === 'gly' ? kv('geo.gly', `${Math.round(i.dfGN)} (${num(i.dfGN / i.Nc, 0)} / ${t('sb.circ')})`) : '') + (subOn(i) ? kv('geo.tubesM', `${a.tubes} / ${num(a.tubesPerCircuit, 0)} = ${num(i.subK, 0)} × ${num(i.subN1, 0)} + ${num(a.tubesPerCircuit - i.subK * i.subN1, 0)}`) : kv('geo.tubes', `${a.tubes} / ${num(a.tubesPerCircuit, 0)}`)) + kv('geo.mass', `${num(a.mFin, 1)} / ${num(a.mTube, 1)} ${t('u.kg')}`) + '</table>';
-  const air = `<table class="kvt">${kv('air.m', `${num(A.mDry * 3600, 0)} ${t('u.kgh')}`)}${kv('air.vmax', `${num(A.vMax, 2)} ${t('u.ms')}`)}${kv('air.Re', num(A.Re, 0))}${kv('air.j', num(A.j, 4))}${kv('air.f', num(A.f, 4))}`
+  const air = `<table class="kvt">${kv('air.m', `${num(A.mDry * 3600, 0)} ${t('u.kgh')}`)}${kv('air.vmax', `${num(A.vMax, 2)} ${t('u.ms')}`)}${kv('air.Re', num(A.Re, 0))}${kv('air.corr', t(A.corr === 'wang' ? 'c.wang' : i.fin === 'wavy' ? 'c.smallW' : 'c.smallU'))}${kv('air.j', num(A.j, 4))}${kv('air.f', num(A.f, 4))}`
     + kv('air.ho', `${num(A.ho, 1)} W/(m²K)`) + kv('air.etaF', num(A.etaF, 3)) + kv('air.eta0', num(A.eta0, 3)) + kv('air.dew', `${num(A.tDewIn, 1)} °C`)
     + (i.kind === 'evap' || i.kind === 'liq' ? kv('air.wet', `${num(r.wetShare * 100, 0)} %`) : '') + '</table>';
-  const ref = `<table class="kvt">${kv('ref.G', `${num(R.G, 0)} kg/(m²s)`)}${kv('ref.hi', `${num(R.hiMean, 0)} W/(m²K)`)}${kv('k.UA', `${num(r.UA, 0)} W/K`)}`
+  const ref = `<table class="kvt">${mfOn(i) ? kv('ref.mf', `${Math.round(i.mNf)} × ${num(i.mE, 2)} ${t('u.mm')}, ${num(i.mApex, 0)}°`) + kv('ref.mfr', num(a.aiRatio ?? 1, 2)) : ''}${kv('ref.G', `${num(R.G, 0)} kg/(m²s)`)}${kv('ref.hi', `${num(R.hiMean, 0)} W/(m²K)`)}${kv('k.UA', `${num(r.UA, 0)} W/K`)}`
     + kv('ref.pin', `${num(R.pIn / 1e5, 3)} / ${num(R.pOut / 1e5, 3)} ${t('u.bar')}`)
     + (Number.isFinite(R.tSatIn) ? kv('ref.tsat', `${num(R.tSatIn, 2)} / ${num(R.tSatOut, 2)} °C`) : '')
     + (R.glide > 0.05 ? kv('ref.glide', `${num(R.glide, 2)} K`) : '')
@@ -1079,6 +1107,9 @@ function methTab(): string {
     + `<li>${L('Гладке ребро', 'Plain fin')}: Wang C.C., Chi K.Y., Chang C.J. (2000) Int. J. Heat Mass Transfer 43:2693–2700 (j, f).</li>`
     + `<li>${L('Жалюзі', 'Louver')}: Wang C.C., Lee C.J., Chang C.T., Lin S.P. (1999) Int. J. Heat Mass Transfer 42:1945–1956 (j, f).</li>`
     + `<li>${L('Хвиля (ялинка)', 'Wavy (herringbone)')}: Wang C.C., Hwang Y.M., Lin Y.T. (2002) Int. J. Refrigeration 25:673–680 (j, f).</li>`
+    + `<li>${L('Труби, тонші за 6,9 мм (Dc нижче даних Wang), жалюзі й просічне ребро', 'Tubes under 6.9 mm (Dc below the Wang data), louver and slit fins')}: Nasuta D. (2017) ${L('магістерська робота', 'MSc thesis')}, Univ. of Maryland, <a href="https://doi.org/10.13016/M2VD6P548">doi:10.13016/M2VD6P548</a> ${L('(вперше: Sarpotdar, Nasuta, Aute (2016) Purdue, доповіді 1715 і 1714). CFD (близько 1250 розрахунків для жалюзі, 870 для просічки) з поправковими множниками за випробуваннями 16 сухих ТО Ø5 мм (1–2 ряди, 1–4 м/с): множники h 0,793 і Δp 0,984 для жалюзі, 0,678 і 0,834 для просічки. Збіг з випробуваннями в межах 20 %: жалюзі h 99 %, просічка h 86 % точок, Δp 100 %. Діапазон: Do 3–5 мм, Pl/Do 2–4, Pt/Pl 1–2, рядів 1–6, крок ребер 0,64–1,81 мм (14–40 fpi), ребро близько 0,1 мм (приймаємо 0,095–0,125), фронт 0,75–5 м/с; жалюзі Lp 0,8–1,8 мм, 2–8 на ряд, кут 27°; просічка 2–6 на ряд, висота 0,3–0,7 просвіту, ширина 1 мм.', '(first in Sarpotdar, Nasuta, Aute (2016) Purdue, papers 1715 and 1714). CFD (about 1250 runs for louvers, 870 for slits) with correction factors from tests of 16 dry Ø5 mm coils (1–2 rows, 1–4 m/s): h 0.793 and Δp 0.984 for louvers, 0.678 and 0.834 for slits. Within 20 % of the tests: louver h 99 %, slit h 86 % of the points, Δp 100 %. Range: Do 3–5 mm, Pl/Do 2–4, Pt/Pl 1–2, 1–6 rows, fin pitch 0.64–1.81 mm (14–40 fpi), fin about 0.1 mm (0.095–0.125 accepted here), face 0.75–5 m/s; louvers Lp 0.8–1.8 mm, 2–8 per row, 27°; slits 2–6 per row, height 0.3–0.7 of the gap, 1 mm wide.')}</li>`
+    + `<li>${L('Те саме, хвиля (ялинка)', 'The same, wavy (herringbone)')}: Fernandes Bacellar D. (2016) ${L('дисертація', 'PhD thesis')}, Univ. of Maryland, <a href="https://drum.lib.umd.edu/handle/1903/19066">hdl 1903/19066</a>, ${L('рівн. 87–92. Лише CFD (1300 розрахунків), випробуваннями на трубках 5 мм не перевірено. Діапазон: Do 2–5 мм, Pt/Do і Pl/Do 1,25–4, рядів 2–10, крок ребер 0,5–2,5 мм, ребро 0,05–0,1 мм, Pd/Xf 0,088–0,84, фронт 0,5–7 м/с. Δp за надрукованою формулою вищий за таблиці автора: для 2 рядів у середньому на 22 %, для 3 — на 13 %, для 4 — на 7 %.', 'eqs. 87–92. CFD only (1300 runs), not checked by tests on 5 mm tubes. Range: Do 2–5 mm, Pt/Do and Pl/Do 1.25–4, 2–10 rows, fin pitch 0.5–2.5 mm, fin 0.05–0.1 mm, Pd/Xf 0.088–0.84, face 0.5–7 m/s. Δp by the printed equation is above the author’s tables: by 22 % on average for 2 rows, 13 % for 3, 7 % for 4.')}</li>`
+    + `<li>${L('Вибір: «авто» бере кореляцію для малих труб, коли Dc &lt; 6,9 мм і геометрія в її діапазоні; інакше рахує Wang з попередженням. Нижче 0,4 м/с замість апроксимації — ламінарний хід j ~ Re<sup>−0,5</sup>, f ~ Re<sup>−1</sup> (наше припущення). Для просічного ребра є лише кореляція для малих труб. Гладке ребро на малій трубі: кореляція тієї ж дисертації Bacellar має межу Pt ≤ 3·Do і не має надрукованих точок для звірки, тому не додана — рахує Wang 2000 з попередженням. Волога поверхня на трубках 5 мм: опублікованої кореляції з формулами не знайдено; береться сухі j і f та ентальпійний метод.', 'Choice: “auto” takes the small-tube correlation when Dc &lt; 6.9 mm and the geometry is inside its range; otherwise Wang is used with a warning. Below 0.4 m/s the fits are replaced by laminar trends j ~ Re<sup>−0.5</sup>, f ~ Re<sup>−1</sup> (our assumption). The slit fin has only the small-tube correlation. Plain fin on a small tube: the correlation of the same Bacellar thesis ends at Pt ≤ 3·Do and has no printed points to check against, so it is not included — Wang 2000 is used with a warning. Wet surface on 5 mm tubes: no published correlation with its equations was found; dry j and f with the enthalpy method are used.')}</li>`
     + `<li>${L('ККД ребра', 'Fin efficiency')}: Schmidt (1949), ${L('шестикутне ребро шахового пучка', 'hexagonal fin of a staggered bank')}. Δp: Kays &amp; London.</li></ul>`
     + `<h3>${L('Сторона труб (гладка труба)', 'Tube side (smooth tube)')}</h3><ul>`
     + `<li>${L('Одна фаза', 'Single phase')}: Gnielinski (1976), ${L('тертя', 'friction')} Churchill (1977).</li>`
@@ -1088,6 +1119,11 @@ function methTab(): string {
     + `<li>${L('Надкритичне охолодження', 'Supercritical cooling')}: Pitla, Groll, Ramadhyani (2002).</li>`
     + `<li>Δp ${L('двофазний', 'two-phase')}: Müller-Steinhagen &amp; Heck (1986) + ${L('прискорення', 'acceleration')}, ${L('паровміст', 'void fraction')} Zivi (1964); ${L('заправка за Zivi', 'charge by Zivi')}. ${L('Калачі не враховуються.', 'Return bends are not counted.')}</li>`
     + `<li>${L('Властивості', 'Properties')}: CoolProp (MIT). ${L('Вологе повітря', 'Humid air')}: ASHRAE Handbook Fundamentals, Hyland &amp; Wexler (1983).</li></ul>`
+    + `<h3>${L('Сторона труб (з внутрішнім оребренням)', 'Tube side (micro-fin tube)')}</h3><ul>`
+    + `<li>${L('Кипіння', 'Boiling')}: Kedzierski M.A., Lin L. (2022) NIST TN 2224, <a href="https://doi.org/10.6028/NIST.TN.2224">doi:10.6028/NIST.TN.2224</a>, ${L('рівн. (7), для сумішей (8). Дані: діаметр по западинах 2,1–12 мм, 40–82 ребра заввишки 0,10–0,26 мм, кут при вершині 11–66°, G 48–859 кг/(м²·с), p/p<sub>кр</sub> 0,04–0,69, серед речовин R410A і R32; 86,5 % точок у межах ±20 %.', 'eq. (7), mixtures (8). Data: root diameter 2.1–12 mm, 40–82 fins 0.10–0.26 mm high, apex angle 11–66°, G 48–859 kg/(m²·s), p/p<sub>crit</sub> 0.04–0.69, R410A and R32 among the fluids; 86.5 % of the points within ±20 %.')}</li>`
+    + `<li>${L('Конденсація', 'Condensation')}: Cavallini A., Del Col D., Mancin S., Rossetto L. (2009) Int. J. Refrigeration 32:162–174 ${L('(«авто» для труб, тонших за 6,9 мм) або Kedzierski M.A., Goncalves J.M. (1997) NISTIR 6095 (труба 8,9 мм). Формули Cavallini взято з дисертацій Падуанського університету (Donno 2021, <a href="https://thesis.unipd.it/handle/20.500.12608/30763">hdl 20.500.12608/30763</a>; Benà 2023), саму статтю не звірено. Межі, які контролюємо: G 75–600 кг/(м²·с), e/D &lt; 0,04, 40–70 ребер, кут спіралі 6–30°. На вимірах у трубці Ø5 мм (R515B, Donno, табл. 7.1) формула занижує α: за Donno в середньому на 16–28 %, за нашим порівнянням середніх по довжині значень — на 3–18 % при G 75–100 і на 27–46 % при 150–600.', '(“auto” for tubes under 6.9 mm) or Kedzierski M.A., Goncalves J.M. (1997) NISTIR 6095 (an 8.9 mm tube). The Cavallini equations are taken from theses of the University of Padova (Donno 2021, <a href="https://thesis.unipd.it/handle/20.500.12608/30763">hdl 20.500.12608/30763</a>; Benà 2023), not checked against the paper itself. Limits watched: G 75–600 kg/(m²·s), e/D &lt; 0.04, 40–70 fins, helix 6–30°. Against measurements in an Ø5 mm tube (R515B, Donno, Table 7.1) it gives a lower α: by 16–28 % on average according to Donno; in our comparison of tube-mean values by 3–18 % at G 75–100 and 27–46 % at 150–600.')}</li>`
+    + `<li>Δp ${L('двофазний', 'two-phase')}: Diani A., Mancin S., Rossetto L. (2014) Int. J. Refrigeration 47:105–119 ${L('(R1234ze(E), трубка з внутрішнім Ø3,4 мм, G 200–600; «авто» для труб, тонших за 6,9 мм; формули з тих самих дисертацій; з вимірами Donno збіг у межах 11 %) або Choi J.Y., Kedzierski M.A., Domanski P.A. (1999) NISTIR 6333.', '(R1234ze(E), a tube of 3.4 mm inside, G 200–600; “auto” for tubes under 6.9 mm; equations from the same theses; within 11 % of the measurements of Donno) or Choi J.Y., Kedzierski M.A., Domanski P.A. (1999) NISTIR 6333.')}</li>`
+    + `<li>${L('Одна фаза — наша оцінка: α гладкої труби, посилення дорівнює збільшенню площі при Re ≥ 10⁴ і спадає до 1 при Re 2300. α віднесено до дійсної внутрішньої площі.', 'Single phase is our estimate: smooth-tube α, the enhancement equals the area increase at Re ≥ 10⁴ and falls to 1 at Re 2300. α is on the actual inner area.')}</li></ul>`
     + `<h3>${L('Джерела коду й ліцензії', 'Code sources and licences')}</h3><p>${L('Код написано заново за статтями. Коефіцієнти кореляцій Wang звірено з NIST EVAP-COND (програма NIST, дозволено використовувати з посиланням на NIST) і python-hvac (T. Christiaens, ліцензія MIT). Код ACHP не використано: у нього немає ліцензії.', 'The code is written anew from the papers. Wang correlation coefficients were checked against NIST EVAP-COND (NIST software, use permitted with acknowledgement of NIST) and python-hvac (T. Christiaens, MIT licence). ACHP code is not used: it carries no licence.')}</p>`
     + '</div>';
 }
@@ -1247,8 +1283,10 @@ function bind(): void {
       refreshRail(); save(); calc(); return;
     }
     if (el.dataset.pre) {
-      st.inp.preset = el.value; const p = PRESETS[el.value];
-      if (p) { st.inp.Do = p.Do; st.inp.tw = p.tw; st.inp.Pt = p.Pt; st.inp.Pl = p.Pl; st.inp.tf = p.tf; }
+      const was = st.inp.preset; st.inp.preset = el.value; const p = PRESETS[el.value];
+      // the fins of the 5 mm pattern are its own: back to the usual ones when the pattern is left
+      if (was === '5' && p && !p.fin) for (const k of ['Fp', 'Lp', 'Lh', 'Pd', 'Xf'] as const) st.inp[k] = DEFAULTS[k];
+      if (p) { Object.assign(st.inp, p.fin ?? {}); st.inp.Do = p.Do; st.inp.tw = p.tw; st.inp.Pt = p.Pt; st.inp.Pl = p.Pl; st.inp.tf = p.tf; }
       refreshRail(); save(); calc();
     }
   });
